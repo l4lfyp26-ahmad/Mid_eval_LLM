@@ -1,0 +1,45 @@
+# Glossary
+
+- **Inference engine:** Program that runs a trained model. For a language model, it can generate text.
+- **Architecture:** The model's design: how its layers process information and predict the next token.
+- **Model adapter:** Code that understands one model design and tells the engine how to run it.
+- **Transformer:** Neural network design built from attention and feed-forward layers; the main design used by the supported families here.
+- **Tensor:** A group of numbers arranged in one or more dimensions, such as a list or matrix.
+- **Weight:** A number learned during training. Many weights together define the model.
+- **Tensor shape:** The dimensions of a tensor, for example 768 by 2304.
+- **Tokenizer:** Splits text into model tokens and converts those tokens to numbers. It can also turn the numbers back into text.
+- **Vocabulary:** The tokenizer's set of token pieces and their numeric IDs.
+- **Token:** One piece of text used by a model. It might be a whole word, part of a word, a byte, or a special marker.
+- **Embedding:** Learned vector looked up for a token ID, giving the model a numeric representation of the token.
+- **Attention:** A calculation that lets each token use information from other tokens in the prompt.
+- **Causal attention:** Attention that masks future tokens so generation cannot see information it should not have.
+- **GQA:** Grouped-query attention. Several query heads share a smaller number of key/value heads.
+- **RoPE:** Rotary positional embedding, a way to encode position by rotating query/key vector pairs.
+- **Normalization:** Rescaling values (LayerNorm or RMSNorm) to control their magnitude during model computation.
+- **KV cache:** Saved calculation results for earlier tokens. Reusing them avoids repeating some work while generating a response.
+- **Prefill:** The first model pass, which reads the whole prompt.
+- **Decode:** The next-token steps that produce the response.
+- **Logits:** Scores the model gives to possible next tokens. The scores are used to choose what comes next.
+- **Greedy decoding:** Select the token with the largest logit each step.
+- **Sampling:** Choose tokens from a probability distribution, optionally limited by temperature, top-k, or top-p.
+- **Backend:** Code that performs model calculations using a particular method or hardware feature.
+- **Kernel:** Code for one math operation, such as matrix multiplication.
+- **GEMM:** General matrix multiplication; a core operation used by neural network linear layers.
+- **BLIS:** A library that provides optimized CPU matrix operations.
+- **SIMD:** CPU instructions that do the same calculation on several numbers at once.
+- **AVX2/FMA:** x86 vector instructions and fused multiply-add operations used by some CPU kernels.
+- **F16C:** x86 instructions that convert IEEE FP16 values to/from FP32; conversion does not itself mean FP16 arithmetic.
+- **FP32:** A way to store decimal numbers using 32 bits. It is the engine's main calculation type.
+- **FP16:** A smaller 16-bit decimal format. This project can store model weights in FP16, but calculations still use FP32.
+- **Accumulation:** Summing products into an output value during matrix multiplication. This engine accumulates FP16-storage linear results in FP32.
+- **Quantization:** Representing weights/activations with lower-bit integers plus scale metadata to reduce memory or compute. INT8/INT4 inference is not implemented here.
+- **Registry:** A list of available components that the engine can search and choose from.
+- **Plugin:** An extra component that can be loaded while the program runs.
+- **ABI:** Rules that let separately built programs or libraries exchange data and call functions safely.
+- **Shared library:** Compiled code loaded at runtime, commonly `.so` on Linux.
+- **Dynamic loading:** Opening a shared library while the program runs and resolving its exported symbols.
+- **Session:** One independently owned model/runtime/backend configuration for inference.
+- **Capability:** A feature a component says it can handle. The declaration helps choose components, but tests are still needed to prove it works.
+- **SafeTensors:** Common checkpoint file format; accepted by Python conversion but not directly by the C runtime.
+- **Context length:** The maximum number of tokens the model can consider at one time.
+- **NFC:** A standard way to combine some Unicode characters that can be written in more than one equivalent form. Some tokenizers need this before splitting text into tokens.
