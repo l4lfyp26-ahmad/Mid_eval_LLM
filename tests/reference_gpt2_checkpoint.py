@@ -41,8 +41,8 @@ def main():
     args = parser.parse_args()
 
     torch.set_num_threads(1)
-    runner = os.path.abspath("./forward_dump")
-    tokenizer_dump = os.path.abspath("./tokenizer_dump")
+    runner = os.path.abspath("build/forward_dump")
+    tokenizer_dump = os.path.abspath("build/tokenizer_dump")
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer_dir)
     reference = GPT2LMHeadModel.from_pretrained(args.hf_model, local_files_only=True).eval()
     with open(args.model_bin, "rb") as model_file:

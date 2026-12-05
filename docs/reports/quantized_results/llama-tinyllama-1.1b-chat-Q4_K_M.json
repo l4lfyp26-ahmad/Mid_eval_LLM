@@ -1,0 +1,91 @@
+{
+ "name": "llama-tinyllama-1.1b-chat-Q4_K_M",
+ "checkpoint": ".cache/hf/models--TinyLlama--TinyLlama-1.1B-Chat-v1.0/snapshots/fe8a4ea1ffedaf415f4da2f062534de366a451e6",
+ "revision": "TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF@52e7645ba7c3",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--TheBloke--TinyLlama-1.1B-Chat-v1.0-GGUF/snapshots/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "32000",
+    "context": "2048",
+    "hidden_size": "2048",
+    "layers": "22"
+   },
+   "mismatches": {},
+   "load_seconds": 0.2
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 201,
+   "loaded_tensors": "201",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "1.91e-05",
+   "max_abs_logit": "13.7",
+   "tolerance": "0.00237",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q6_K': 21, 'Q4_K': 135, 'F32': 45}",
+   "error_vs_original_fp32": "1.57"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 41,
+   "max_abs_error": "9.54e-06",
+   "tolerance": "0.00261",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=2.98023224e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 3.2,
+   "reference": "Transformers with gguf-dequantized tensors {'Q6_K': 21, 'Q4_K': 135, 'F32': 45}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": "Paris.\n\n2. B.C. The capital of ancient Rome was Rome.\n\n3. A.",
+   "reference_text": "Paris.\n\n2. B.C. The capital of ancient Rome was Rome.\n\n3. A."
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": "Paris. 4. C: What is the capital of Denmark? A: Paris, France. B: What",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "capita",
+   "expected": "Paris.\n\n2. B.C. The ",
+   "streamed": "Paris.\n\n2. B.C. The ",
+   "nonstreamed": "Paris.\n\n2. B.C. The "
+  }
+ },
+ "started": "2026-12-03 16:49:55",
+ "finished": "2026-12-03 16:51:30"
+}

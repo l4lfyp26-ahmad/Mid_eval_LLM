@@ -1,0 +1,91 @@
+{
+ "name": "llama-smollm2-135m-Q4_K_M",
+ "checkpoint": ".cache/hf/models--HuggingFaceTB--SmolLM2-135M/snapshots/93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
+ "revision": "QuantFactory/SmolLM2-135M-GGUF@d948db3614be",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--QuantFactory--SmolLM2-135M-GGUF/snapshots/d948db3614be18259a175aafd7689a70f1cb4e2f/SmolLM2-135M.Q4_K_M.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "4.01e-05",
+   "max_abs_logit": "19.7",
+   "tolerance": "0.00297",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 15, 'F32': 61, 'Q6_K': 14, 'Q5_0': 166, 'Q4_K': 16}",
+   "error_vs_original_fp32": "3.67"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "2.91e-05",
+   "tolerance": "0.00314",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=3.05175781e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.9,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 15, 'F32': 61, 'Q6_K': 14, 'Q5_0': 166, 'Q4_K': 16}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the capital of France.\n\nThe capital of France is the capital of France.\n\nThe capital of France is",
+   "reference_text": " the capital of France.\n\nThe capital of France is the capital of France.\n\nThe capital of France is"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " the capital of France. The capital of France is Paris. In other countries, it's called the capital ",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "tal of",
+   "expected": " the capi",
+   "streamed": " the capi",
+   "nonstreamed": " the capi"
+  }
+ },
+ "started": "2026-12-03 16:48:01",
+ "finished": "2026-12-03 16:48:15"
+}

@@ -1,0 +1,84 @@
+{
+ "name": "tiny-random-llama",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--trl-internal-testing--tiny-random-LlamaForCausalLM/snapshots/e54bb70c4466b03d970e91db4739383890813eb0",
+ "revision": "trl-internal-testing/tiny-random-LlamaForCausalLM@e54bb70c4466",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 9.5,
+   "bytes": 4131244
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "32000",
+    "context": "2048",
+    "hidden_size": "16",
+    "layers": "2"
+   },
+   "mismatches": {},
+   "load_seconds": 0.0
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 21,
+   "loaded_tensors": "21",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "2.98e-08",
+   "max_abs_logit": "0.323",
+   "tolerance": "0.00103",
+   "argmax_match": true,
+   "reference": "Transformers FP32"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=2.98023224e-08 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.0,
+   "reference": "Transformers FP32"
+  },
+  "stream": {
+   "status": "fail",
+   "streamed_equals_nonstreamed": false,
+   "text_equals_reference": true,
+   "text": "wurdenWS befhrteitect^{ ft helpfulج後 BodAtIndexskyHowever officially rout средиappe ката ves+( questoReadyzeit",
+   "reference_text": "wurdenWS befhrteitect^{ ft helpfulج後 BodAtIndexskyHowever officially rout средиappe ката ves+( questoReadyzeit"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": "like helpful'`ड swap WellBatchль mehrere consideration도лееoured sterSeries teacher Wright partyycleн",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "BodAtI",
+   "expected": "wurdenWS befhrteitect^{ ft helpfulج後 ",
+   "streamed": "wurdenWS befhrteitect^{ ft helpfulج後 ",
+   "nonstreamed": "wurdenWS befhrteitect^{ ft helpfulج後 "
+  }
+ },
+ "started": "2026-12-03 15:57:38",
+ "finished": "2026-12-03 15:57:49"
+}

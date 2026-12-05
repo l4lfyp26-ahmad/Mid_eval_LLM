@@ -21,7 +21,7 @@ static LLM_Status create_model(const LLM_ModelConfig*c,const LLM_TensorStoreView
 static LLM_Status backend_requirements(const LLM_ModelConfig*c,LLM_BackendRequirements*r,LLM_Error*e){(void)c;(void)r;(void)e;return LLM_STATUS_UNSUPPORTED;}
 static void destroy_model(LLM_ArchitectureModel*m){(void)m;}
 static LLM_Status forward(LLM_ArchitectureModel*m,const LLM_ForwardRequest*r,LLM_TensorBuffer*out,LLM_Error*e){(void)m;(void)r;(void)out;(void)e;return LLM_STATUS_UNSUPPORTED;}
-static LLM_ArchitectureAdapterV1 adapter={LLM_API_VERSION,sizeof(adapter),{"example.adapter",15},identify,parse_config,validate_config,validate_tensors,create_model,backend_requirements,destroy_model,forward,LLM_CAP_FULL_FORWARD,NULL,NULL};
+static LLM_ArchitectureAdapterV1 adapter={LLM_API_VERSION,sizeof(adapter),{"example.adapter",15},identify,parse_config,validate_config,validate_tensors,create_model,backend_requirements,destroy_model,forward,LLM_CAP_FULL_FORWARD,NULL,NULL,NULL};
 static LLM_Status initialize(const LLM_PluginHostV1*h,void**state,LLM_Error*e){(void)e;if(!h||h->abi_version!=LLM_API_VERSION||h->struct_size<sizeof(*h))return LLM_STATUS_INVALID_ARGUMENT;*state=malloc(1);if(!*state)return LLM_STATUS_OUT_OF_MEMORY;LLM_Status s=h->adapters->register_adapter(h->adapters->context,&adapter);if(s)return s;return (LLM_Status)PLUGIN_INIT_STATUS;}
 static void mark(const char*var){const char*p=getenv(var);if(p){FILE*f=fopen(p,"w");if(f){fputs("ok",f);fclose(f);}}}
 static void shutdown_plugin(void*state){free(state);mark("LLM_TEST_PLUGIN_SHUTDOWN");}

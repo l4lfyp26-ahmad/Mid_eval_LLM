@@ -1,7 +1,9 @@
 #include "../../include/kernel/rmsnorm.h"
 #include "../../include/backend.h"
+#include "../../include/llm/precision.h"
 
 #include <math.h>
+#include <stdlib.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #define HAVE_X86_INTRINSICS 1
@@ -100,20 +102,36 @@ void rmsnorm(const float *x, const float *weight, float *y,
         rmsnorm_scalar(x, weight, y, rows, dim, epsilon);
 }
 
-void rmsnorm_tensor(const float *x, const Tensor *weight, float *y,
+int rmsnorm_tensor(const float *x, const Tensor *weight, float *y,
                     size_t rows, size_t dim, float epsilon)
 {
     if (!x || !weight || !y || !rows || !dim)
-        return;
+        return -1;
     if (weight->dtype != LLM_DTYPE_F32 && weight->dtype != LLM_DTYPE_F16 &&
         weight->dtype != LLM_DTYPE_UNSPECIFIED)
-        return;
+        return -1;
+    if (weight->element_count && weight->element_count < dim)
+        return -1;
     if (weight->data) {
         rmsnorm(x, weight->data, y, rows, dim, epsilon);
-        return;
+        return 0;
     }
     if (weight->element_count < dim)
-        return;
+        return -1;
+    /* Non-F32 weights (FP16 custom format): convert the weight vector once,
+       then use the vectorized kernel (the per-element scalar path below was
+       24-30x slower). The conversion is exact. */
+    float stack_w[4096];
+    float *wf = dim <= 4096 ? stack_w : malloc(dim * sizeof(float));
+    if (wf) {
+        if (weight->dtype == LLM_DTYPE_F16 && weight->storage)
+            for (size_t j = 0; j < dim; ++j) wf[j] = llm_fp16_to_float(((const uint16_t *)weight->storage)[j]);
+        else
+            for (size_t j = 0; j < dim; ++j) wf[j] = tensor_value_f32(weight, j);
+        rmsnorm(x, wf, y, rows, dim, epsilon);
+        if (wf != stack_w) free(wf);
+        return 0;
+    }
     for (size_t r = 0; r < rows; ++r) {
         const float *row = x + r * dim;
         double sum_squares = 0.0;
@@ -123,4 +141,5 @@ void rmsnorm_tensor(const float *x, const Tensor *weight, float *y,
         for (size_t j = 0; j < dim; ++j)
             y[r * dim + j] = row[j] * inverse * tensor_value_f32(weight, j);
     }
+    return 0;
 }

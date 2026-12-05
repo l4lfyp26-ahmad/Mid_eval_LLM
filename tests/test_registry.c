@@ -1,4 +1,5 @@
 #include "llm/discovery.h"
+#include "llm/distributed.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +16,7 @@ static LLM_Status create_model(const LLM_ModelConfig*c,const LLM_TensorStoreView
 static void destroy_model(LLM_ArchitectureModel*m){(void)m;}
 static LLM_Status forward(LLM_ArchitectureModel*m,const LLM_ForwardRequest*r,LLM_TensorBuffer*o,LLM_Error*e){(void)m;(void)r;(void)o;(void)e;return LLM_STATUS_UNSUPPORTED;}
 static LLM_Status requirements(const LLM_ModelConfig*c,LLM_BackendRequirements*r,LLM_Error*e){(void)c;(void)e;r->required_operation_mask=LLM_OPERATION_BIT(LLM_OP_MATMUL);r->required_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F32);return LLM_STATUS_OK;}
-static LLM_ArchitectureAdapterV1 adapter={LLM_API_VERSION,sizeof(adapter),{"mock-adapter",12},identify,parse,valid_cfg,valid_tensors,create_model,requirements,destroy_model,forward,LLM_CAP_FULL_FORWARD|LLM_CAP_POSITION_ROTARY,NULL,NULL};
+static LLM_ArchitectureAdapterV1 adapter={LLM_API_VERSION,sizeof(adapter),{"mock-adapter",12},identify,parse,valid_cfg,valid_tensors,create_model,requirements,destroy_model,forward,LLM_CAP_FULL_FORWARD|LLM_CAP_POSITION_ROTARY,NULL,NULL,NULL};
 static LLM_Status tok_probe(const LLM_MetadataView*m,const LLM_ModelSource*s,uint32_t*c){LLM_StringView v;(void)s;*c=0;if(m->get_string(m->document,(LLM_StringView){"tokenizer_format",15},&v)==LLM_STATUS_OK&&v.length==3&&!memcmp(v.data,"toy",3))*c=5;return LLM_STATUS_OK;}
 static LLM_Status tok_open(const LLM_MetadataView*m,const LLM_ModelSource*s,LLM_TokenizerHandle**t,LLM_Error*e){(void)m;(void)s;(void)e;*t=(LLM_TokenizerHandle*)malloc(1);return *t?LLM_STATUS_OK:LLM_STATUS_OUT_OF_MEMORY;}
 static void tok_close(LLM_TokenizerHandle*t){free(t);}
@@ -47,4 +48,15 @@ static void test_registries(void){LLM_Error e;LLM_RegistrySet*s=llm_registry_set
 }
 static void test_dtype_capability_matching(void){LLM_Error e;LLM_RegistrySet*s=llm_registry_set_create(&e);const LLM_BackendRegistryV1*b=llm_registry_backends(s);const LLM_ExecutionBackendV1*out=NULL;LLM_BackendRequirements r={0};assert(b->register_backend(b->context,&backend)==LLM_STATUS_OK);r.required_operation_mask=LLM_OPERATION_BIT(LLM_OP_MATMUL);r.required_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F32);r.required_storage_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F16);r.required_native_compute_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F32);r.required_accumulation_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F32);assert(b->select_backend(b->context,&r,&out,&e)==LLM_STATUS_OK&&out);r.required_native_compute_dtype_mask=LLM_DTYPE_BIT(LLM_DTYPE_F16);out=NULL;assert(b->select_backend(b->context,&r,&out,&e)==LLM_STATUS_UNSUPPORTED&&!out);llm_registry_set_destroy(s);}
 static void test_unsupported_probe(void){LLM_Error e;LLM_RegistrySet*s=llm_registry_set_create(&e);const LLM_ModelFormatRegistryV1*f=llm_registry_formats(s);const LLM_TokenizerRegistryV1*t=llm_registry_tokenizers(s);const LLM_ModelFormatLoaderV1*l=NULL;const LLM_TokenizerBackendV1*b=NULL;LLM_ModelSource src={{"x",1},{"x",1},{0}};LLM_MetadataView m=make_meta(&(Doc){"x","x",0});assert(f->select_loader(f->context,&src,&l,&e)==LLM_STATUS_UNSUPPORTED);assert(t->select_backend(t->context,&m,&src,&b,&e)==LLM_STATUS_UNSUPPORTED);llm_registry_set_destroy(s);}
-int main(void){test_registries();test_dtype_capability_matching();test_unsupported_probe();{LLM_HardwareCapabilities h;assert(llm_hardware_detect(&h)==LLM_STATUS_OK&&h.worker_count>0);}return 0;}
+/* Adapters built before the optional partition field (struct_size = base size)
+   still register, and the registry never reads past their struct_size. */
+static void test_adapter_abi_sizes(void){LLM_Error e;LLM_RegistrySet*s=llm_registry_set_create(&e);const LLM_AdapterRegistryV1*a=llm_registry_adapters(s);
+ struct{LLM_ArchitectureAdapterV1 v;}old;memset(&old,0xA5,sizeof old);memcpy(&old.v,&adapter,LLM_ARCHITECTURE_ADAPTER_V1_BASE_SIZE);old.v.struct_size=LLM_ARCHITECTURE_ADAPTER_V1_BASE_SIZE;old.v.adapter_id=(LLM_StringView){"old-adapter",11};
+ const LLM_ArchitectureAdapterV1*found=NULL;assert(a->register_adapter(a->context,&old.v)==LLM_STATUS_OK);assert(a->find_adapter(a->context,(LLM_StringView){"old-adapter",11},&found)==LLM_STATUS_OK&&found);
+ assert(found->partition==NULL&&llm_adapter_partition_ops(found)==NULL&&found->struct_size==sizeof(LLM_ArchitectureAdapterV1));
+ /* Too small to be a v1 adapter. */
+ LLM_ArchitectureAdapterV1 tiny=adapter;tiny.adapter_id=(LLM_StringView){"tiny-adapter",12};tiny.struct_size=LLM_ARCHITECTURE_ADAPTER_V1_BASE_SIZE-sizeof(void*);assert(a->register_adapter(a->context,&tiny)!=LLM_STATUS_OK);
+ /* Claiming partitioned execution without the ops is rejected. */
+ LLM_ArchitectureAdapterV1 claims=adapter;claims.adapter_id=(LLM_StringView){"claims-adapter",14};claims.capabilities|=LLM_CAP_PARTITIONED_EXECUTION;claims.partition=NULL;assert(a->register_adapter(a->context,&claims)==LLM_STATUS_INVALID_ARGUMENT);
+ llm_registry_set_destroy(s);}
+int main(void){test_registries();test_adapter_abi_sizes();test_dtype_capability_matching();test_unsupported_probe();{LLM_HardwareCapabilities h;assert(llm_hardware_detect(&h)==LLM_STATUS_OK&&h.worker_count>0);}return 0;}

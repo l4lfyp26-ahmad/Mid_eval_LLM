@@ -44,6 +44,44 @@ int main(void)
         fprintf(stderr, "RoPE accepted invalid dimensions or theta\n");
         return 1;
     }
+    /* Precomputed-table path must be bit-identical to rope_apply for the
+       head sizes and thetas used by supported Llama/Qwen2 configs, including
+       half-widths that are not a multiple of the SIMD width. */
+    {
+        const size_t dims[] = {4, 40, 64, 80, 96, 128, 256};
+        const float thetas[] = {10000.f, 500000.f, 1000000.f};
+        const size_t offsets[] = {0, 1, 777, 31000};
+        static float a[37 * 3 * 256], bb[37 * 3 * 256], ct[37 * 128], st[37 * 128];
+        size_t checked = 0;
+        for (size_t di = 0; di < sizeof dims / sizeof *dims; ++di)
+            for (size_t ti = 0; ti < 3; ++ti)
+                for (size_t oi = 0; oi < 4; ++oi) {
+                    const size_t d = dims[di], seq = 37, heads = 3;
+                    unsigned r = 12345u + (unsigned)(di * 100 + ti * 10 + oi);
+                    for (size_t i = 0; i < seq * heads * d; ++i) {
+                        r = r * 1103515245u + 12345u;
+                        a[i] = bb[i] = ((int)((r >> 8) % 2001) - 1000) / 250.f;
+                    }
+                    if (rope_apply(a, seq, heads, d, offsets[oi], thetas[ti]) ||
+                        rope_table(ct, st, seq, d, offsets[oi], thetas[ti]) ||
+                        rope_apply_table(bb, seq, heads, d, ct, st)) {
+                        fprintf(stderr, "RoPE table call failed (d=%zu)\n", d);
+                        return 1;
+                    }
+                    for (size_t i = 0; i < seq * heads * d; ++i)
+                        if (a[i] != bb[i]) {
+                            fprintf(stderr, "RoPE table mismatch d=%zu theta=%g off=%zu i=%zu: %.9g vs %.9g\n",
+                                    d, thetas[ti], offsets[oi], i, a[i], bb[i]);
+                            return 1;
+                        }
+                    ++checked;
+                }
+        if (rope_table(ct, st, 1, 3, 0, 10000.f) == 0 || rope_apply_table(bb, 1, 1, 3, ct, st) == 0) {
+            fprintf(stderr, "RoPE table accepted odd head_dim\n");
+            return 1;
+        }
+        printf("RoPE table path: %zu configurations bit-identical to rope_apply\n", checked);
+    }
     puts("RoPE split-half regression: ok");
     return 0;
 }

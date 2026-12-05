@@ -96,6 +96,13 @@ TensorStore *load_all_tensors(ModelFile *model)
         free(store);
         return NULL;
     }
+    /* Map the file once and point tensors at their bytes. Falls back to
+       copying when LLM_MMAP=0 or mapping fails. */
+    if (tensor_mmap_enabled() && model->file)
+    {
+        store->mapping = tensor_map_file(fileno(model->file), model->file_size);
+        if (store->mapping) store->mapping_size = model->file_size;
+    }
     for (uint32_t i = 0; i < store->count; ++i)
     {
         const Tensor_Entry *entry = &model->entries[i];
@@ -108,9 +115,19 @@ TensorStore *load_all_tensors(ModelFile *model)
             tensor->element_count *= entry->shape[d];
         tensor->dtype = model->weight_dtype == MODEL_WEIGHT_FP16 ? LLM_DTYPE_F16 : LLM_DTYPE_F32;
         tensor->nbytes = entry->nbytes;
-        tensor->storage = load_tensor(model, entry);
+        if (store->mapping)
+        {
+            /* gpt2_load already checked bounds and alignment. */
+            tensor->storage = (unsigned char *)store->mapping + entry->offset;
+            tensor->owns_storage = 0;
+            store->mapped_bytes += entry->nbytes;
+        }
+        else
+        {
+            tensor->storage = load_tensor(model, entry);
+            tensor->owns_storage = 1;
+        }
         tensor->data = tensor->dtype == LLM_DTYPE_F32 ? tensor->storage : NULL;
-        tensor->owns_storage = 1;
         if (!tensor->storage || store->resident_bytes > UINT64_MAX - tensor->nbytes)
         {
             if (tensor->storage) { free(tensor->storage); tensor->storage = NULL; }
@@ -241,5 +258,6 @@ void tensor_store_destroy(TensorStore *store)
         if (store->tensors[i].owns_storage)
             free(store->tensors[i].storage);
     free(store->tensors);
+    tensor_store_release_mapping(store);
     free(store);
 }

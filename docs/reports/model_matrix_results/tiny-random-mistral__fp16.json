@@ -1,0 +1,85 @@
+{
+ "name": "tiny-random-mistral",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--dacorvo--tiny-random-MistralForCausalLM/snapshots/81d453e3c8985649e9ee3d4c9378461029d1c73a",
+ "revision": "dacorvo/tiny-random-MistralForCausalLM@81d453e3c898",
+ "variant": "fp16",
+ "gguf": null,
+ "model_type": "mistral",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 7.1,
+   "bytes": 4124976
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "mistral",
+   "expected_architecture": "mistral",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "32000",
+    "context": "512",
+    "hidden_size": "32",
+    "layers": "2"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 21,
+   "loaded_tensors": "21",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "1.19e-07",
+   "max_abs_logit": "0.494",
+   "tolerance": "0.00105",
+   "argmax_match": true,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute",
+   "error_vs_original_fp32": "0.000172"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=1.1920929e-07 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.0,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": "Deutschland戳 транbs尼 locateньоcond******** OtherDATE Wilhelmries accountingzial達унNESSкеODO shiver)=Filters locate",
+   "reference_text": "Deutschland戳 транbs尼 locateньоcond******** OtherDATE Wilhelmries accountingzial達унNESSкеODO shiver)=Filters locate"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": "vertexhotenze imply freak LynInstance hans bour Николаidence buildspropri Barcel Communproto餐retry p",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "***** ",
+   "expected": "Deutschland戳 транbs尼 locateньоcond***",
+   "streamed": "Deutschland戳 транbs尼 locateньоcond***",
+   "nonstreamed": "Deutschland戳 транbs尼 locateньоcond***"
+  }
+ },
+ "started": "2026-12-03 15:58:19",
+ "finished": "2026-12-03 15:58:29"
+}

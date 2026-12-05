@@ -17,6 +17,18 @@ from transformers import (
 )
 
 
+
+def _report_failure(exc_type, exc, tb):
+    """Show the engine's stderr when a checked subprocess fails, so an
+    intermittent failure is diagnosable instead of a bare exit status."""
+    import subprocess as _sp
+    if isinstance(exc, _sp.CalledProcessError):
+        sys.stderr.write(f"\n--- failed command: {exc.cmd}\n--- stdout:\n{exc.stdout}\n--- stderr:\n{exc.stderr}\n")
+    sys.__excepthook__(exc_type, exc, tb)
+
+
+sys.excepthook = _report_failure
+
 def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: reference_decoder.py PATH_TO_FORWARD_DUMP PATH_TO_LLM_LOADER")
@@ -33,6 +45,10 @@ def main():
         # default-RoPE subset; 1M theta exercises the current Qwen2.5 setting.
         ("qwen2_5_compat", Qwen2Config, Qwen2ForCausalLM,
          {"attention_bias": True, "rope_theta": 1000000.0}),
+        # Small Qwen2/Qwen2.5 checkpoints tie lm_head to the embeddings; the
+        # converter omits lm_head and the loader must reuse [vocab, hidden].
+        ("qwen2_tied", Qwen2Config, Qwen2ForCausalLM,
+         {"attention_bias": True, "tie_word_embeddings": True}),
     ]
     for seed, (family, config_cls, model_cls, extra) in enumerate(families, start=202604):
         torch.manual_seed(seed)
@@ -61,7 +77,7 @@ def main():
             model_path = os.path.join(work, "model.bin")
             model.save_pretrained(checkpoint)
             subprocess.run(
-                [sys.executable, "convert_decoder.py", checkpoint, model_path, "--no-tokenizer"],
+                [sys.executable, "tools/convert_decoder.py", checkpoint, model_path, "--no-tokenizer"],
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
@@ -69,7 +85,7 @@ def main():
                 ref = model(torch.tensor([ids]), use_cache=False).logits[0].float().numpy()
             fp16_path = os.path.join(work, "model-fp16-storage.bin")
             subprocess.run(
-                [sys.executable, "convert_decoder.py", checkpoint, fp16_path,
+                [sys.executable, "tools/convert_decoder.py", checkpoint, fp16_path,
                  "--no-tokenizer", "--dtype", "fp16"],
                 check=True, stdout=subprocess.DEVNULL,
             )
@@ -157,8 +173,11 @@ def main():
                 for _ in range(rollover_steps):
                     next_id = int(model(torch.tensor([rollover_history]), use_cache=False).logits[0, -1].argmax())
                     rollover_expected.append(next_id)
+                    if next_id == config.eos_token_id:
+                        break  # the engine stops at EOS (and reports its ID)
                     if len(rollover_history) == config.max_position_embeddings:
-                        rollover_history.pop(0)
+                        # The engine drops the oldest half of a full context.
+                        del rollover_history[:max(1, config.max_position_embeddings // 2)]
                     rollover_history.append(next_id)
             rollover_proc = subprocess.run(
                 [cli_runner, "--model", model_path, "--ids", "--max-new-tokens", str(rollover_steps)],

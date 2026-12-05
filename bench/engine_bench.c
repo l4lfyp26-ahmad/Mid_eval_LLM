@@ -74,6 +74,22 @@ static uint64_t resident_bytes(void)
     return ok == 2 && page > 0 ? (uint64_t)resident * (uint64_t)page : 0;
 }
 
+/* Splits resident memory into anonymous (private heap copies) and
+   file-backed (mapped model file, shareable and reclaimable) pages. */
+static void resident_split(uint64_t *anon, uint64_t *file)
+{
+    *anon = *file = 0;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return;
+    char line[256];
+    unsigned long long kb;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "RssAnon: %llu", &kb) == 1) *anon = kb * 1024ull;
+        else if (sscanf(line, "RssFile: %llu", &kb) == 1) *file = kb * 1024ull;
+    }
+    fclose(f);
+}
+
 static double process_cpu_seconds(void)
 {
     struct rusage usage;
@@ -108,6 +124,7 @@ static void cpu_model_name(char *buffer, size_t size)
 static LLM_Status stream_tick(void *context, uint32_t id, LLM_StringView piece)
 {
     (void)id; (void)piece;
+    if (id == LLM_STREAM_FLUSH_TOKEN) return LLM_STATUS_OK; /* held-back text, not a token */
     StreamTimes *t = context;
     double now = clock_seconds();
     engine_bench_record_token(&t->tokens, now, stream_id_is_stop(t, id));
@@ -271,6 +288,8 @@ int main(int argc, char **argv)
         llm_registry_set_destroy(registries); free(full_prompt); return 1;
     }
     uint64_t rss_after_load = resident_bytes();
+    uint64_t rss_anon_after_load, rss_file_after_load;
+    resident_split(&rss_anon_after_load, &rss_file_after_load);
     EngineExecutionContext *ec = engine.execution_context;
     ec->gemm_implementation = gemm;
     EngineExecutionScope scope = {0};
@@ -281,6 +300,18 @@ int main(int argc, char **argv)
         kernel_autotune((size_t)engine.components.config.hidden_size,
             (size_t)engine.components.config.attention_head_count,
             (size_t)engine.components.config.intermediate_size);
+    {   /* Quantized GGUF weights: tune kernels, threads and prefill switch-over. */
+        const LLM_MetadataView *mv = &engine.components.metadata;
+        const LLM_ModelConfig *c = &engine.components.config;
+        uint64_t qt;
+        if (mv->get_u64 && c->attention_head_count &&
+            mv->get_u64(mv->document, (LLM_StringView){"quant_dominant_type", 19}, &qt) == LLM_STATUS_OK) {
+            size_t kv = (size_t)(c->key_value_head_count ? c->key_value_head_count : c->attention_head_count) *
+                        (size_t)(c->hidden_size / c->attention_head_count);
+            kernel_autotune_quant((size_t)c->hidden_size, kv, (size_t)c->intermediate_size,
+                                  (size_t)c->vocabulary_size, (unsigned)qt);
+        }
+    }
     if (gemm != ENGINE_GEMM_AUTO) {
         ec->gemm_implementation = gemm;
         ec->gemm_decode_threads = ec->gemm_prefill_threads = ec->gemm_long_prefill_threads = 1;
@@ -492,6 +523,8 @@ int main(int argc, char **argv)
     if (rss_after_load > peak_rss) peak_rss = rss_after_load;
     if (rss_after_prefill > peak_rss) peak_rss = rss_after_prefill;
     uint64_t rss_after_generation = resident_bytes();
+    uint64_t rss_anon_after_generation, rss_file_after_generation;
+    resident_split(&rss_anon_after_generation, &rss_file_after_generation);
     if (rss_after_generation > peak_rss) peak_rss = rss_after_generation;
     char architecture[128];
     size_t architecture_length = (size_t)cfg->architecture_id.length;
@@ -544,6 +577,17 @@ int main(int argc, char **argv)
         fputs(",\"compiler\":", stdout); print_json_string(__VERSION__);
         fputs(",\"flags\":", stdout); print_json_string(ENGINE_BENCH_FLAGS);
         fputs(",\"backend\":", stdout); print_json_string(engine_backend_name());
+        {
+            char qthreads[160] = "";
+            size_t used = 0;
+            for (uint32_t i = 0; i < ec->quant_class_count && used < sizeof(qthreads); ++i)
+                used += (size_t)snprintf(qthreads + used, sizeof(qthreads) - used, "%s%llu:%u", i ? " " : "",
+                                         (unsigned long long)ec->quant_class_size[i], ec->quant_class_threads[i]);
+            fputs(",\"quant_threads_by_weights\":", stdout); print_json_string(qthreads);
+            printf(",\"quant_kernels\":\"%s\",\"quant_gemm_min_rows\":%zu,\"effective_logical_cpus\":%u,\"effective_physical_cores\":%u",
+                   ec->quant_use_portable ? "portable" : "avx2", ec->quant_gemm_min_rows,
+                   topology.effective_logical, topology.effective_physical);
+        }
         printf(",\"model_file_bytes\":%llu,\"cpu_avx2\":%s,\"cpu_fma\":%s,\"blis_available\":%s,"
             "\"blis_threads_requested\":\"%s\",\"gemm_decode_threads\":%td,\"gemm_prefill_threads\":%td,\"gemm_long_prefill_threads\":%td,"
             "\"logical_online_cpus\":%u,\"process_allowed_cpus\":%u,\"physical_online_cores\":%u,\"physical_allowed_cores\":%u,\"warmups\":%zu,\"runs\":%zu,"
@@ -566,12 +610,16 @@ int main(int argc, char **argv)
             "\"rss_before_bytes\":%llu,\"rss_after_load_bytes\":%llu,\"rss_after_prefill_bytes\":%llu,"
             "\"peak_sampled_rss_bytes\":%llu,\"rss_after_generation_bytes\":%llu,"
             "\"kv_cache_capacity_bytes_estimate\":%llu,\"scratch_workspace_bytes_estimate\":%llu,"
+            "\"rss_anon_after_load_bytes\":%llu,\"rss_file_after_load_bytes\":%llu,"
+            "\"rss_anon_after_generation_bytes\":%llu,\"rss_file_after_generation_bytes\":%llu,"
             "\"generation_runs\":[",
             generation_ms, total_generation_ms, token_rate, cpu_utilization,
             (unsigned long long)rss_before, (unsigned long long)rss_after_load,
             (unsigned long long)rss_after_prefill, (unsigned long long)peak_rss,
             (unsigned long long)rss_after_generation, (unsigned long long)kv_bytes,
-            (unsigned long long)scratch_bytes);
+            (unsigned long long)scratch_bytes,
+            (unsigned long long)rss_anon_after_load, (unsigned long long)rss_file_after_load,
+            (unsigned long long)rss_anon_after_generation, (unsigned long long)rss_file_after_generation);
         for (size_t i = 0; i < runs; ++i) {
             const GenerationRun *run = &run_results[i];
             if (i) putchar(',');

@@ -1,5 +1,6 @@
 #include "llm/engine.h"
 #include "../include/backend.h"
+#include "../include/kernel/autotune.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -79,4 +80,29 @@ void llm_engine_close(LLM_Engine *e)
     e->registry_retained = 0;
     e->registries = NULL;
     memset(&e->backend, 0, sizeof(e->backend));
+}
+
+void llm_engine_tune(LLM_Engine *engine)
+{
+    /* Same tuning as the CLI: GEMM/BLIS workers for the model's shapes, then
+       quantized-kernel thread classes when weights stay quantized. Results
+       are cached per hardware fingerprint. */
+    if (!engine || !engine->execution_context) return;
+    const LLM_ModelConfig *c = &engine->components.config;
+    if (c->hidden_size > UINT32_MAX || c->attention_head_count > UINT32_MAX ||
+        c->intermediate_size > UINT32_MAX || !c->attention_head_count)
+        return;
+    EngineExecutionScope scope = {0};
+    engine_execution_context_bind(engine->execution_context, &scope);
+    kernel_autotune((uint32_t)c->hidden_size, (uint32_t)c->attention_head_count,
+                    (uint32_t)c->intermediate_size);
+    const LLM_MetadataView *mv = &engine->components.metadata;
+    uint64_t qt;
+    if (mv->get_u64 && mv->get_u64(mv->document, (LLM_StringView){"quant_dominant_type", 19}, &qt) == LLM_STATUS_OK) {
+        const size_t kv = (size_t)(c->key_value_head_count ? c->key_value_head_count : c->attention_head_count) *
+                          (size_t)(c->hidden_size / c->attention_head_count);
+        kernel_autotune_quant((size_t)c->hidden_size, kv, (size_t)c->intermediate_size,
+                              (size_t)c->vocabulary_size, (unsigned)qt);
+    }
+    engine_execution_context_restore(&scope);
 }

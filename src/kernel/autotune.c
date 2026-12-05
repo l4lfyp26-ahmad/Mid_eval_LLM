@@ -25,7 +25,7 @@
 #ifndef ENGINE_TUNING_FLAGS
 #define ENGINE_TUNING_FLAGS "unspecified"
 #endif
-#define ENGINE_TUNING_ALGORITHM "per-op-shape-v3"
+#define ENGINE_TUNING_ALGORITHM "per-op-shape-v4-smt"
 
 static double clock_s(void)
 {
@@ -46,6 +46,7 @@ typedef struct {
     dim_t decode_threads;
     dim_t prefill_threads;
     dim_t long_prefill_threads;
+    unsigned long long min_work_per_thread;
 } TuningRecord;
 
 static uint64_t hash_bytes(uint64_t h, const void *data, size_t n)
@@ -92,6 +93,20 @@ static uint64_t tuning_fingerprint(size_t hidden, size_t heads, size_t intermedi
     h = hash_string(h, getenv("LLM_NUM_THREADS"));
     int selected_backend = engine_execution_context_current()->gemm_implementation;
     h = hash_bytes(h, &selected_backend, sizeof(selected_backend));
+    /* Clock speed differs a lot between battery and mains power, so tuning
+       results are cached separately for each. */
+    static const char *power_files[] = {
+        "/sys/class/power_supply/AC/online", "/sys/class/power_supply/AC0/online",
+        "/sys/class/power_supply/ACAD/online", "/sys/class/power_supply/ADP1/online",
+        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+        "/sys/firmware/acpi/platform_profile" };
+    for (size_t i = 0; i < sizeof(power_files) / sizeof(power_files[0]); ++i) {
+        FILE *pf = fopen(power_files[i], "r");
+        char text[64] = "";
+        if (pf) { if (!fgets(text, sizeof(text), pf)) text[0] = 0; fclose(pf); }
+        h = hash_string(h, power_files[i]);
+        h = hash_string(h, text);
+    }
     return h;
 }
 
@@ -116,7 +131,7 @@ static int cache_path(char *path, size_t cap, uint64_t fingerprint)
                 (mkdir(parent, 0700) && errno != EEXIST) ||
                 (mkdir(directory, 0700) && errno != EEXIST)) return 0;
         }
-        n = snprintf(path, cap, "%s/tuning-%016llx.v3", directory,
+        n = snprintf(path, cap, "%s/tuning-%016llx.v4", directory,
                      (unsigned long long)fingerprint);
         return n > 0 && (size_t)n < cap;
     }
@@ -127,7 +142,7 @@ static int cache_path(char *path, size_t cap, uint64_t fingerprint)
         if (errno != ENOENT || (mkdir(base, 0700) && errno != EEXIST) ||
             (mkdir(directory, 0700) && errno != EEXIST)) return 0;
     }
-    n = snprintf(path, cap, "%s/tuning-%016llx.v3", directory,
+    n = snprintf(path, cap, "%s/tuning-%016llx.v4", directory,
                  (unsigned long long)fingerprint);
     return n > 0 && (size_t)n < cap;
 }
@@ -147,16 +162,16 @@ static int tuning_cache_read(uint64_t fingerprint, TuningRecord *record)
     if (!f) return 0;
     unsigned version = 0;
     unsigned long long stored_fingerprint = 0;
-        int ok = fscanf(f, "LLM_TUNING %u\n%llx %d %zu %d %d %d %zu %d %td %td %td",
+        int ok = fscanf(f, "LLM_TUNING %u\n%llx %d %zu %d %d %d %zu %d %td %td %td %llu",
         &version, &stored_fingerprint,
         &record->gemm, &record->linear_rows, &record->linear_portable,
         &record->layernorm_avx2, &record->rmsnorm_avx2,
         &record->attention_rows, &record->attention_portable,
         &record->decode_threads, &record->prefill_threads,
-        &record->long_prefill_threads) == 12;
+        &record->long_prefill_threads, &record->min_work_per_thread) == 13;
     fclose(f);
     record->fingerprint = (uint64_t)stored_fingerprint;
-    return ok && version == 3 && record->fingerprint == fingerprint &&
+    return ok && version == 4 && record->fingerprint == fingerprint &&
         record->gemm >= ENGINE_GEMM_AUTO && record->gemm <= ENGINE_GEMM_AVX2_FMA &&
         record->decode_threads >= 1 && record->prefill_threads >= 1 &&
         record->long_prefill_threads >= 1;
@@ -188,6 +203,7 @@ static void apply_tuning_record(const TuningRecord *r)
     e->gemm_prefill_threads = r->prefill_threads;
     e->gemm_long_prefill_threads = r->long_prefill_threads;
     e->requested_blis_threads = r->prefill_threads;
+    e->gemm_min_work_per_thread = (uint64_t)r->min_work_per_thread;
 }
 
 static void tuning_cache_write(const TuningRecord *r)
@@ -199,11 +215,11 @@ static void tuning_cache_write(const TuningRecord *r)
     if (n <= 0 || (size_t)n >= sizeof(temporary)) return;
     FILE *f = fopen(temporary, "w");
     if (!f) return;
-    int ok = fprintf(f, "LLM_TUNING 3\n%016llx %d %zu %d %d %d %zu %d %td %td %td\n",
+    int ok = fprintf(f, "LLM_TUNING 4\n%016llx %d %zu %d %d %d %zu %d %td %td %td %llu\n",
         (unsigned long long)r->fingerprint, r->gemm, r->linear_rows,
         r->linear_portable, r->layernorm_avx2, r->rmsnorm_avx2,
         r->attention_rows, r->attention_portable, r->decode_threads,
-        r->prefill_threads, r->long_prefill_threads) > 0;
+        r->prefill_threads, r->long_prefill_threads, r->min_work_per_thread) > 0;
     if (fclose(f) != 0) ok = 0;
     if (!ok || rename(temporary, path) != 0) unlink(temporary);
 }
@@ -308,6 +324,29 @@ static double time_attention(void (*fn)(const float *, const float *, const floa
     return (clock_s() - start) / reps;
 }
 
+/* Thread counts to try: powers of two up to the physical cores, the
+   physical count, and the logical count when SMT exists. */
+static int thread_candidate_list(uint32_t physical, uint32_t logical, uint32_t *out, int cap)
+{
+    int n = 0;
+    if (!physical) physical = 1;
+    if (logical < physical) logical = physical;
+    for (uint32_t t = 1; t <= physical && n < cap - 2; t *= 2) out[n++] = t;
+    if (out[n - 1] != physical) out[n++] = physical;
+    if (logical > physical) out[n++] = logical;
+    return n;
+}
+
+/* Warm the core up to its working clock before timing anything. */
+static void cpu_warmup(double seconds)
+{
+    volatile double sink = 0.0;
+    const double end = clock_s() + seconds;
+    while (clock_s() < end)
+        for (int i = 0; i < 20000; ++i) sink += (double)i * 1e-9;
+    (void)sink;
+}
+
 void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
 {
     if (!hidden || !heads || hidden % heads)
@@ -325,7 +364,8 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
     EngineCpuTopology topology;
     engine_get_cpu_topology(&topology);
     int per_call_threads = has_blis && engine_backend_blis_per_call_threads_available();
-    uint32_t thread_candidates = per_call_threads ? topology.logical_allowed : 1;
+    /* Only count CPUs this process may use (affinity and cgroup quota). */
+    uint32_t thread_candidates = per_call_threads ? topology.effective_logical : 1;
     if (!thread_candidates) thread_candidates = 1;
     const char *thread_override = getenv("LLM_NUM_THREADS");
     dim_t forced_threads = 0;
@@ -348,6 +388,31 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
     const int avx2_available = features.avx2 && features.fma &&
         !(disable_avx2 && (!strcmp(disable_avx2, "1") || !strcmp(disable_avx2, "true")));
 
+    {
+        const char *off = getenv("LLM_DISABLE_AUTOTUNE");
+        if (off && (!strcmp(off, "1") || !strcmp(off, "true"))) {
+            /* No benchmarking: hardware-derived choices only. */
+            EngineExecutionContext *e = engine_execution_context_current();
+            dim_t threads = per_call_threads ? (dim_t)(topology.effective_physical ? topology.effective_physical : 1) : 1;
+            if (forced > 0) threads = forced_threads;
+            e->gemm_decode_threads = e->gemm_prefill_threads = e->gemm_long_prefill_threads = threads;
+            e->requested_blis_threads = threads;
+            e->layernorm_use_avx2 = e->rmsnorm_use_avx2 = avx2_available;
+            e->linear_avx2_row_limit = avx2_available && !has_blis ? 4 : 0;
+            e->attention_avx2_seq_limit = avx2_available ? 16 : 0;
+            {   /* hardware-derived floor: one core's L2 worth of multiply-adds */
+                EngineHardwareInfo hw;
+                engine_get_hardware_info(&hw);
+                uint64_t l2 = 0;
+                for (uint32_t i = 0; i < hw.cache_count; ++i)
+                    if (hw.caches[i].level == 2) l2 = hw.caches[i].size_bytes;
+                e->gemm_min_work_per_thread = l2 ? l2 : 262144;
+            }
+            fprintf(stderr, "autotune: disabled (LLM_DISABLE_AUTOTUNE=1); GEMM=%s with %td thread(s), AVX2 kernels %s\n",
+                    engine_backend_name(), threads, avx2_available ? "on" : "off");
+            return;
+        }
+    }
     TuningRecord cached = {0};
     cached.fingerprint = tuning_fingerprint(hidden, heads, intermediate, &features, &topology);
     if (tuning_cache_read(cached.fingerprint, &cached)) {
@@ -356,9 +421,9 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
                         cached.rmsnorm_avx2 || cached.attention_rows)) ||
             cached.linear_portable < 0 || cached.linear_portable > 1 ||
             cached.attention_portable < 0 || cached.attention_portable > 1 ||
-            cached.decode_threads > (dim_t)topology.logical_allowed ||
-            cached.prefill_threads > (dim_t)topology.logical_allowed ||
-            cached.long_prefill_threads > (dim_t)topology.logical_allowed ||
+            cached.decode_threads > (dim_t)topology.effective_logical ||
+            cached.prefill_threads > (dim_t)topology.effective_logical ||
+            cached.long_prefill_threads > (dim_t)topology.effective_logical ||
             (!per_call_threads && (cached.decode_threads > 1 || cached.prefill_threads > 1 ||
                                    cached.long_prefill_threads > 1));
         if (invalid) {
@@ -424,39 +489,53 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
     if (has_blis && per_call_threads && !forced && selected_gemm == ENGINE_GEMM_AUTO) {
         engine_backend_select_gemm(ENGINE_GEMM_AUTO);
         fprintf(stderr, "autotune BLIS workers by GEMM batch size (1-row decode / 2-row short prefill / 16-row long prefill):\n");
-        for (uint32_t count = 1; count <= thread_candidates; ++count) {
-            execution->gemm_decode_threads = (dim_t)count;
-            execution->gemm_prefill_threads = (dim_t)count;
-            execution->gemm_long_prefill_threads = (dim_t)count;
-            double decode_time = time_linear_reps(linear_blis, x, w, b, y,
-                1, kdim, outdim, thread_reps);
-            double prefill_time = time_linear_reps(linear_blis, x, w, b, y,
-                2, kdim, outdim, thread_reps);
-            double long_prefill_time = time_linear_reps(linear_blis, x, w, b, y,
-                16, kdim, outdim, thread_reps > 5 ? 5 : thread_reps);
+        uint32_t cand[40];
+        const int nc = thread_candidate_list(topology.effective_physical,
+                                             thread_candidates, cand, 40);
+        double dt[40], pt[40], lt[40];
+        for (int i = 0; i < nc; ++i) dt[i] = pt[i] = lt[i] = DBL_MAX;
+        cpu_warmup(0.1);
+        /* Round-robin so clock drift affects every candidate equally. */
+        for (int round = 0; round < 3; ++round)
+            for (int i = 0; i < nc; ++i) {
+                execution->gemm_decode_threads = execution->gemm_prefill_threads =
+                    execution->gemm_long_prefill_threads = (dim_t)cand[i];
+                double d = time_linear_reps(linear_blis, x, w, b, y, 1, kdim, outdim, thread_reps);
+                double p = time_linear_reps(linear_blis, x, w, b, y, 2, kdim, outdim, thread_reps);
+                double l = time_linear_reps(linear_blis, x, w, b, y, 16, kdim, outdim, thread_reps > 5 ? 5 : thread_reps);
+                if (d < dt[i]) dt[i] = d;
+                if (p < pt[i]) pt[i] = p;
+                if (l < lt[i]) lt[i] = l;
+            }
+        for (int i = 0; i < nc; ++i) {
             fprintf(stderr, "  %u workers: decode %.3f ms, short prefill %.3f ms, long prefill %.3f ms\n",
-                    count, decode_time * 1e3, prefill_time * 1e3, long_prefill_time * 1e3);
-            if (decode_time < best_decode_time) {
-                best_decode_time = decode_time;
-                decode_threads = count;
-            }
-            if (prefill_time < best_prefill_time) {
-                best_prefill_time = prefill_time;
-                prefill_threads = count;
-            }
-            if (long_prefill_time < best_long_prefill_time) {
-                best_long_prefill_time = long_prefill_time;
-                long_prefill_threads = count;
-            }
-            if (count == 1) {
-                baseline_decode_time = decode_time;
-                baseline_prefill_time = prefill_time;
-                baseline_long_prefill_time = long_prefill_time;
+                    cand[i], dt[i] * 1e3, pt[i] * 1e3, lt[i] * 1e3);
+            if (dt[i] < best_decode_time) { best_decode_time = dt[i]; decode_threads = cand[i]; }
+            if (pt[i] < best_prefill_time) { best_prefill_time = pt[i]; prefill_threads = cand[i]; }
+            if (lt[i] < best_long_prefill_time) { best_long_prefill_time = lt[i]; long_prefill_threads = cand[i]; }
+        }
+        baseline_decode_time = dt[0];
+        baseline_prefill_time = pt[0];
+        baseline_long_prefill_time = lt[0];
+        /* Fewest workers within 5% of the best. */
+        for (int i = nc - 1; i >= 0; --i) {
+            if (dt[i] <= best_decode_time * 1.05) decode_threads = cand[i];
+            if (pt[i] <= best_prefill_time * 1.05) prefill_threads = cand[i];
+            if (lt[i] <= best_long_prefill_time * 1.05) long_prefill_threads = cand[i];
+        }
+        /* SMT must beat the physical core count by at least 25%. */
+        {
+            const uint32_t phys = topology.effective_physical ? topology.effective_physical : 1;
+            int pi = -1;
+            for (int i = 0; i < nc; ++i) if (cand[i] == phys) pi = i;
+            for (int i = 0; pi >= 0 && i < nc; ++i) {
+                if (cand[i] == decode_threads && cand[i] > phys && dt[pi] < dt[i] * 1.25) decode_threads = phys;
+                if (cand[i] == prefill_threads && cand[i] > phys && pt[pi] < pt[i] * 1.25) prefill_threads = phys;
+                if (cand[i] == long_prefill_threads && cand[i] > phys && lt[pi] < lt[i] * 1.25) long_prefill_threads = phys;
             }
         }
-        /* Ignore small microbenchmark wins: OpenMP launch jitter and the
-           rest of the model can erase them. Require a clear 20% improvement
-           over one worker before selecting a parallel team. */
+        /* Small wins vanish in a real forward pass, so a parallel team must beat
+           one worker by 20%. */
         if (best_decode_time >= baseline_decode_time * 0.80) decode_threads = 1;
         if (best_prefill_time >= baseline_prefill_time * 0.80) prefill_threads = 1;
         if (best_long_prefill_time >= baseline_long_prefill_time * 0.80) long_prefill_threads = 1;
@@ -467,6 +546,21 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
     execution->gemm_decode_threads = (dim_t)decode_threads;
     execution->gemm_prefill_threads = (dim_t)prefill_threads;
     execution->gemm_long_prefill_threads = (dim_t)long_prefill_threads;
+    /* Smallest measured work per thread among the classes where more than
+       one worker paid off; GEMMs with less work per thread run narrower. */
+    {
+        const struct { size_t rows, threads; } cls[3] = {
+            {1, decode_threads}, {2, prefill_threads}, {16, long_prefill_threads}};
+        uint64_t floor_work = 0;
+        for (int i = 0; i < 3; ++i)
+            if (cls[i].threads > 1) {
+                uint64_t per = (uint64_t)cls[i].rows * kdim * outdim / cls[i].threads;
+                if (!floor_work || per < floor_work) floor_work = per;
+            }
+        execution->gemm_min_work_per_thread = floor_work;
+        fprintf(stderr, "  minimum GEMM work per thread: %llu multiply-adds%s\n",
+                (unsigned long long)floor_work, floor_work ? "" : " (every class chose 1 worker)");
+    }
     engine_backend_select_gemm(selected_gemm);
     fprintf(stderr, "  selected BLAS worker settings: decode=%zu, short-prefill=%zu, long-prefill=%zu\n",
             decode_threads, prefill_threads, long_prefill_threads);
@@ -669,9 +763,281 @@ void kernel_autotune(size_t hidden, size_t heads, size_t intermediate)
         .attention_portable = execution->attention_use_portable,
         .decode_threads = execution->gemm_decode_threads > 0 ? execution->gemm_decode_threads : 1,
         .prefill_threads = execution->gemm_prefill_threads > 0 ? execution->gemm_prefill_threads : 1,
-        .long_prefill_threads = execution->gemm_long_prefill_threads > 0 ? execution->gemm_long_prefill_threads : 1
+        .long_prefill_threads = execution->gemm_long_prefill_threads > 0 ? execution->gemm_long_prefill_threads : 1,
+        .min_work_per_thread = (unsigned long long)execution->gemm_min_work_per_thread
     };
     tuning_cache_write(&result);
 
     free(x); free(w); free(b); free(y);
+}
+
+/* Quantized (GGUF) autotuning */
+#include "../../include/kernel/quant.h"
+
+#define QUANT_TUNING_VERSION 5
+
+static int env_flag(const char *name)
+{
+    const char *v = getenv(name);
+    return v && (!strcmp(v, "1") || !strcmp(v, "true"));
+}
+
+/* Rotate through several weight copies so timings read from memory like a
+   real forward pass instead of staying in cache. */
+static const uint8_t *qpool;
+static size_t qpool_bytes;
+
+/* Mean seconds per call: repeated until >= 8 ms and >= 3 calls, best of 2. */
+static double time_quant_call(uint32_t type, const uint8_t *w, size_t row_bytes, const float *x,
+                              float *y, size_t rows, size_t in, size_t out, int simd, uint32_t threads)
+{
+    (void)w;
+    const size_t matrix = row_bytes * out;
+    size_t copies = matrix ? qpool_bytes / matrix : 1, next = 0;
+    if (!copies) copies = 1;
+    double best = DBL_MAX;
+    quant_matmul_threads(type, qpool, row_bytes, x, y, rows, in, out, simd, threads); /* warm-up */
+    for (int trial = 0; trial < 2; ++trial) {
+        int reps = 0;
+        double start = clock_s(), elapsed;
+        do {
+            quant_matmul_threads(type, qpool + (next++ % copies) * matrix, row_bytes, x, y, rows,
+                                 in, out, simd, threads);
+            ++reps;
+            elapsed = clock_s() - start;
+        } while (elapsed < 0.008 || reps < 3);
+        if (elapsed / reps < best) best = elapsed / reps;
+    }
+    return best;
+}
+
+static double time_quant_linear(const Tensor *wt, const float *x, float *y, size_t rows,
+                                size_t in, size_t out, size_t gemm_min_rows)
+{
+    EngineExecutionContext *ctx = engine_execution_context_current();
+    const size_t saved = ctx->quant_gemm_min_rows;
+    ctx->quant_gemm_min_rows = gemm_min_rows;
+    double best = DBL_MAX;
+    linear_tensor(x, wt, NULL, y, rows, in, out);
+    for (int trial = 0; trial < 2; ++trial) {
+        int reps = 0;
+        double start = clock_s(), elapsed;
+        do {
+            linear_tensor(x, wt, NULL, y, rows, in, out);
+            ++reps;
+            elapsed = clock_s() - start;
+        } while (elapsed < 0.008 || reps < 2);
+        if (elapsed / reps < best) best = elapsed / reps;
+    }
+    ctx->quant_gemm_min_rows = saved;
+    return best;
+}
+
+static void quant_defaults(EngineExecutionContext *ctx)
+{
+    ctx->quant_class_count = 0;     /* linear.c: every effective physical core */
+    ctx->quant_gemm_min_rows = 16;
+    ctx->quant_use_portable = !quant_simd_available();
+}
+
+static int quant_cache_read(uint64_t fp, EngineExecutionContext *ctx, uint32_t max_threads)
+{
+    if (!tuning_cache_enabled()) return 0;
+    char path[4096];
+    if (!cache_path(path, sizeof(path), fp)) return 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    unsigned version = 0, count = 0, threads[4] = {0};
+    unsigned long long stored = 0, size[4] = {0};
+    size_t min_rows = 0;
+    int portable = 0;
+    int ok = fscanf(f, "LLM_QTUNING %u\n%llx %u %zu %d", &version, &stored, &count, &min_rows, &portable) == 5 &&
+             version == QUANT_TUNING_VERSION && stored == fp && count >= 1 && count <= 4 &&
+             (portable == 0 || portable == 1);
+    for (unsigned i = 0; ok && i < count; ++i)
+        ok = fscanf(f, " %llu %u", &size[i], &threads[i]) == 2 && size[i] && threads[i] >= 1 &&
+             threads[i] <= max_threads;
+    fclose(f);
+    if (!ok || (!portable && !quant_simd_available())) return 0;
+    ctx->quant_class_count = count;
+    for (unsigned i = 0; i < count; ++i) { ctx->quant_class_size[i] = size[i]; ctx->quant_class_threads[i] = threads[i]; }
+    ctx->quant_gemm_min_rows = min_rows;
+    ctx->quant_use_portable = portable;
+    return 1;
+}
+
+static void quant_cache_write(uint64_t fp, const EngineExecutionContext *ctx)
+{
+    if (!tuning_cache_enabled()) return;
+    char path[4096], tmp[4200];
+    if (!cache_path(path, sizeof(path), fp)) return;
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    int ok = fprintf(f, "LLM_QTUNING %u\n%016llx %u %zu %d", QUANT_TUNING_VERSION,
+                     (unsigned long long)fp, ctx->quant_class_count, ctx->quant_gemm_min_rows,
+                     ctx->quant_use_portable) > 0;
+    for (uint32_t i = 0; ok && i < ctx->quant_class_count; ++i)
+        ok = fprintf(f, " %llu %u", (unsigned long long)ctx->quant_class_size[i], ctx->quant_class_threads[i]) > 0;
+    ok = fprintf(f, "\n") > 0 && ok;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok || rename(tmp, path) != 0) unlink(tmp);
+}
+
+void kernel_autotune_quant(size_t hidden, size_t kv_width, size_t intermediate, size_t vocab,
+                           uint32_t type)
+{
+    EngineExecutionContext *ctx = engine_execution_context_current();
+    size_t block, bytes;
+    EngineCpuFeatures features;
+    EngineCpuTopology topo;
+    engine_get_cpu_features(&features);
+    engine_get_cpu_topology(&topo);
+    quant_defaults(ctx);
+    if (!hidden || quant_type_layout(type, &block, &bytes) || hidden % block) return;
+    const uint32_t physical = topo.effective_physical ? topo.effective_physical : 1;
+    const uint32_t logical = topo.effective_logical ? topo.effective_logical : physical;
+    quant_set_thread_limit(logical);
+    if (env_flag("LLM_DISABLE_AUTOTUNE")) {
+        fprintf(stderr, "autotune quant: disabled (LLM_DISABLE_AUTOTUNE=1); %s kernels, %u threads "
+                "(effective physical cores), tiled GEMM from %zu rows\n",
+                ctx->quant_use_portable ? "portable" : "AVX2", physical, ctx->quant_gemm_min_rows);
+        return;
+    }
+    const char *forced = getenv("LLM_QUANT_THREADS");
+    uint64_t fp = tuning_fingerprint(hidden, kv_width, intermediate, &features, &topo);
+    fp = hash_string(fp, "quant-v5-batched-classes");
+    fp = hash_bytes(fp, &vocab, sizeof(vocab));
+    fp = hash_bytes(fp, &type, sizeof(type));
+    fp = hash_string(fp, forced);
+    if (quant_cache_read(fp, ctx, logical)) {
+        fprintf(stderr, "autotune quant: loaded cached choices (%s, %s kernels, tiled GEMM from %zu rows, threads",
+                quant_type_name(type), ctx->quant_use_portable ? "portable" : "AVX2", ctx->quant_gemm_min_rows);
+        for (uint32_t i = 0; i < ctx->quant_class_count; ++i)
+            fprintf(stderr, " %llu->%u", (unsigned long long)ctx->quant_class_size[i], ctx->quant_class_threads[i]);
+        fprintf(stderr, ")\n");
+        return;
+    }
+
+    /* This model's linear layer shapes, capped at 16M weights. */
+    /* Q+K+V and gate+up run as one batched call each. */
+    size_t outs[4] = {kv_width ? hidden + 2 * kv_width : 0, hidden,
+                      intermediate ? 2 * intermediate : 0, vocab};
+    const char *names[4] = {"q+k+v", "attn out", "gate+up", "output head"};
+    size_t max_out = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (outs[i] && outs[i] * hidden > (16u << 20)) outs[i] = (16u << 20) / hidden;
+        if (outs[i] > max_out) max_out = outs[i];
+    }
+    const size_t row_bytes = hidden / block * bytes, max_rows = 64;
+    /* At least twice the last-level cache, so rotating defeats the cache. */
+    EngineHardwareInfo hw;
+    engine_get_hardware_info(&hw);
+    uint64_t llc = 0;
+    for (uint32_t i = 0; i < hw.cache_count; ++i)
+        if (hw.caches[i].size_bytes > llc && strcmp(hw.caches[i].type, "Instruction")) llc = hw.caches[i].size_bytes;
+    size_t pool = row_bytes * max_out;
+    if (llc && 2 * llc > pool) pool = (size_t)(2 * llc);
+    if (pool > ((size_t)256 << 20) && row_bytes * max_out <= ((size_t)256 << 20)) pool = (size_t)256 << 20;
+    uint8_t *w = malloc(pool);
+    float *x = malloc(max_rows * hidden * sizeof(float)), *y = malloc(max_rows * max_out * sizeof(float));
+    if (!w || !x || !y) {
+        free(w); free(x); free(y);
+        fprintf(stderr, "autotune quant: allocation failed; using hardware defaults\n");
+        return;
+    }
+    /* Bytes 0x00..0x3f keep every FP16 scale finite. */
+    unsigned seed = 12345;
+    for (size_t i = 0; i < pool; ++i) { seed = seed * 1103515245u + 12345u; w[i] = (uint8_t)((seed >> 16) & 0x3f); }
+    qpool = w;
+    qpool_bytes = pool;
+    fill_sample(x, max_rows * hidden, 7);
+
+    uint32_t cand[40];
+    int nc = thread_candidate_list(physical, logical, cand, 40);
+    if (forced && *forced) {
+        fprintf(stderr, "autotune quant: LLM_QUANT_THREADS=%s overrides the thread choice; measuring it only\n", forced);
+        nc = 1;
+        cand[0] = quant_threads_for(ctx, (uint64_t)hidden * hidden);
+    }
+
+    fprintf(stderr, "autotune quant: %s weights, hidden=%zu; effective CPUs: %u physical / %u logical\n",
+            quant_type_name(type), hidden, physical, logical);
+    cpu_warmup(0.1);
+    /* Backend: AVX2 (only when the CPU and OS support it) vs portable C. */
+    const size_t mid = outs[1] ? outs[1] : max_out;
+    int portable = !quant_simd_available();
+    if (!portable) {
+        double ts = time_quant_call(type, w, row_bytes, x, y, 1, hidden, mid, 1, 1);
+        double tp = time_quant_call(type, w, row_bytes, x, y, 1, hidden, mid, 0, 1);
+        portable = tp < ts;
+        fprintf(stderr, "  backend (1 thread, %zux%zu): AVX2 %.3f ms, portable %.3f ms -> %s\n",
+                hidden, mid, ts * 1e3, tp * 1e3, portable ? "portable" : "AVX2");
+    } else
+        fprintf(stderr, "  backend: AVX2/FMA/F16C unavailable -> portable C kernels\n");
+    ctx->quant_use_portable = portable;
+
+    uint32_t count = 0;
+    for (int c = 0; c < 4; ++c) {
+        if (!outs[c]) continue;
+        const uint64_t size = (uint64_t)hidden * outs[c];
+        int dup = 0;
+        for (uint32_t i = 0; i < count; ++i) dup |= ctx->quant_class_size[i] == size;
+        if (dup) continue;
+        double times[40], best = DBL_MAX;
+        for (int i = 0; i < nc; ++i) times[i] = DBL_MAX;
+        for (int round = 0; round < 3; ++round)       /* round-robin, best of 3 */
+            for (int i = 0; i < nc; ++i) {
+                double t = time_quant_call(type, w, row_bytes, x, y, 1, hidden, outs[c], !portable, cand[i]);
+                if (t < times[i]) times[i] = t;
+            }
+        fprintf(stderr, "  decode %-11s %zux%zu:", names[c], hidden, outs[c]);
+        for (int i = 0; i < nc; ++i) {
+            if (times[i] < best) best = times[i];
+            fprintf(stderr, " %ut=%.3fms", cand[i], times[i] * 1e3);
+        }
+        /* Fewest threads within 3% of the best. Parallel must also beat one
+           thread by 15% to cover wake-up latency. */
+        uint32_t chosen = cand[0];
+        int chosen_i = 0;
+        for (int i = 0; i < nc; ++i) if (times[i] <= best * 1.03) { chosen = cand[i]; chosen_i = i; break; }
+        if (chosen > 1 && times[0] < times[chosen_i] * 1.15) { chosen = 1; chosen_i = 0; best = times[0]; }
+        /* SMT siblings lost in full-model runs even when isolated timings favoured
+           them, so require a 25% win. */
+        if (chosen > physical) {
+            int pi = 0;
+            for (int i = 0; i < nc; ++i) if (cand[i] == physical) pi = i;
+            if (times[pi] < times[chosen_i] * 1.25) { chosen = physical; chosen_i = pi; }
+        }
+        fprintf(stderr, " -> %u (%.2fx vs 1 thread)\n", chosen, times[0] / best);
+        ctx->quant_class_size[count] = size;
+        ctx->quant_class_threads[count] = chosen;
+        ++count;
+    }
+    ctx->quant_class_count = count;
+
+    /* Prefill: row count from which dequantize + FP32 GEMM beats the direct
+       kernels. */
+    const size_t ffn = intermediate ? intermediate : mid;  /* one prefill FFN matrix */
+    Tensor wt = {0};
+    snprintf(wt.name, sizeof(wt.name), "autotune");
+    wt.ndim = 2; wt.shape[0] = (uint32_t)hidden; wt.shape[1] = (uint32_t)ffn;
+    wt.element_count = (uint64_t)hidden * ffn; wt.nbytes = row_bytes * ffn;
+    wt.dtype = LLM_DTYPE_GGML_QUANT; wt.quant_type = type; wt.row_bytes = row_bytes; wt.storage = w;
+    const size_t rows_try[] = {4, 8, 16, 32, 64};
+    size_t min_rows = 0;
+    fprintf(stderr, "  prefill %zux%zu direct vs tiled GEMM:", hidden, ffn);
+    for (size_t i = 0; i < sizeof(rows_try) / sizeof(rows_try[0]); ++i) {
+        double direct = time_quant_linear(&wt, x, y, rows_try[i], hidden, ffn, 0);
+        double tiled = time_quant_linear(&wt, x, y, rows_try[i], hidden, ffn, 1);
+        fprintf(stderr, " r%zu %.2f/%.2fms", rows_try[i], direct * 1e3, tiled * 1e3);
+        if (tiled < direct) { if (!min_rows) min_rows = rows_try[i]; }
+        else min_rows = 0;  /* must keep winning for every larger row count */
+    }
+    ctx->quant_gemm_min_rows = min_rows ? min_rows : 2 * rows_try[sizeof(rows_try) / sizeof(rows_try[0]) - 1];
+    fprintf(stderr, " -> tiled from %zu rows\n", ctx->quant_gemm_min_rows);
+    free(w); free(x); free(y);
+    qpool = NULL;
+    qpool_bytes = 0;
+    quant_cache_write(fp, ctx);
 }

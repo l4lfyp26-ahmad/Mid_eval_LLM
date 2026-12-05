@@ -1,0 +1,17 @@
+{
+ "name": "tiny-random-qwen3",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--trl-internal-testing--tiny-Qwen3ForCausalLM/snapshots/92ee0a3c801d3ffbec16626c3b9f5fe60e778253",
+ "revision": "trl-internal-testing/tiny-Qwen3ForCausalLM@92ee0a3c801d",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "qwen3",
+ "checks": {
+  "convert": {
+   "status": "fail",
+   "stage": "architecture",
+   "error": "Unsupported architecture 'qwen3'. Registered converters support: gpt2, llama, mistral, qwen2."
+  }
+ },
+ "started": "2026-12-03 15:59:56",
+ "finished": "2026-12-03 16:00:04"
+}

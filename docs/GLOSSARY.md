@@ -1,45 +1,60 @@
 # Glossary
 
-- **Inference engine:** Program that runs a trained model. For a language model, it can generate text.
-- **Architecture:** The model's design: how its layers process information and predict the next token.
-- **Model adapter:** Code that understands one model design and tells the engine how to run it.
-- **Transformer:** Neural network design built from attention and feed-forward layers; the main design used by the supported families here.
-- **Tensor:** A group of numbers arranged in one or more dimensions, such as a list or matrix.
-- **Weight:** A number learned during training. Many weights together define the model.
-- **Tensor shape:** The dimensions of a tensor, for example 768 by 2304.
-- **Tokenizer:** Splits text into model tokens and converts those tokens to numbers. It can also turn the numbers back into text.
-- **Vocabulary:** The tokenizer's set of token pieces and their numeric IDs.
-- **Token:** One piece of text used by a model. It might be a whole word, part of a word, a byte, or a special marker.
-- **Embedding:** Learned vector looked up for a token ID, giving the model a numeric representation of the token.
-- **Attention:** A calculation that lets each token use information from other tokens in the prompt.
-- **Causal attention:** Attention that masks future tokens so generation cannot see information it should not have.
-- **GQA:** Grouped-query attention. Several query heads share a smaller number of key/value heads.
-- **RoPE:** Rotary positional embedding, a way to encode position by rotating query/key vector pairs.
-- **Normalization:** Rescaling values (LayerNorm or RMSNorm) to control their magnitude during model computation.
-- **KV cache:** Saved calculation results for earlier tokens. Reusing them avoids repeating some work while generating a response.
-- **Prefill:** The first model pass, which reads the whole prompt.
-- **Decode:** The next-token steps that produce the response.
-- **Logits:** Scores the model gives to possible next tokens. The scores are used to choose what comes next.
-- **Greedy decoding:** Select the token with the largest logit each step.
-- **Sampling:** Choose tokens from a probability distribution, optionally limited by temperature, top-k, or top-p.
-- **Backend:** Code that performs model calculations using a particular method or hardware feature.
-- **Kernel:** Code for one math operation, such as matrix multiplication.
-- **GEMM:** General matrix multiplication; a core operation used by neural network linear layers.
-- **BLIS:** A library that provides optimized CPU matrix operations.
-- **SIMD:** CPU instructions that do the same calculation on several numbers at once.
-- **AVX2/FMA:** x86 vector instructions and fused multiply-add operations used by some CPU kernels.
-- **F16C:** x86 instructions that convert IEEE FP16 values to/from FP32; conversion does not itself mean FP16 arithmetic.
-- **FP32:** A way to store decimal numbers using 32 bits. It is the engine's main calculation type.
-- **FP16:** A smaller 16-bit decimal format. This project can store model weights in FP16, but calculations still use FP32.
-- **Accumulation:** Summing products into an output value during matrix multiplication. This engine accumulates FP16-storage linear results in FP32.
-- **Quantization:** Representing weights/activations with lower-bit integers plus scale metadata to reduce memory or compute. INT8/INT4 inference is not implemented here.
-- **Registry:** A list of available components that the engine can search and choose from.
-- **Plugin:** An extra component that can be loaded while the program runs.
-- **ABI:** Rules that let separately built programs or libraries exchange data and call functions safely.
-- **Shared library:** Compiled code loaded at runtime, commonly `.so` on Linux.
-- **Dynamic loading:** Opening a shared library while the program runs and resolving its exported symbols.
-- **Session:** One independently owned model/runtime/backend configuration for inference.
-- **Capability:** A feature a component says it can handle. The declaration helps choose components, but tests are still needed to prove it works.
-- **SafeTensors:** Common checkpoint file format; accepted by Python conversion but not directly by the C runtime.
-- **Context length:** The maximum number of tokens the model can consider at one time.
-- **NFC:** A standard way to combine some Unicode characters that can be written in more than one equivalent form. Some tokenizers need this before splitting text into tokens.
+**Model terms**
+
+- **Token:** a small piece of text (a word, part of a word or a symbol) that the model works with. Each token has a number.
+- **Tokenizer:** turns text into token numbers and back.
+- **Vocabulary:** all the tokens a tokenizer knows.
+- **Weights:** the numbers the model learned in training. A model file is mostly weights.
+- **Tensor:** a block of numbers with a shape, such as a 896 × 4864 table of weights.
+- **Layer:** one repeated block of the model. Small models have about 20–30 layers.
+- **Architecture:** the design of a model family, such as Llama, Qwen2 or GPT-2.
+- **Context length:** the most tokens the model can look at at once.
+- **Logits / scores:** the model's score for every possible next token.
+- **Greedy decoding:** always choosing the highest-scoring token.
+- **Sampling:** choosing randomly, weighted by score. Temperature, top-k and top-p control how random it is.
+
+**Inside the model**
+
+- **Embedding:** the list of numbers the model looks up for each token.
+- **Attention:** lets each token use information from earlier tokens.
+- **GQA (grouped-query attention):** several attention heads share one set of keys and values, which saves memory.
+- **RoPE:** a way of telling the model where each token sits, by rotating numbers according to position.
+- **Normalization (LayerNorm, RMSNorm):** rescales numbers so they stay in a sensible range.
+- **Output head:** the last matrix, which turns the final numbers into a score for every token.
+
+**Generation**
+
+- **Prefill:** reading the whole prompt in one go.
+- **Decode:** producing the answer one token at a time.
+- **KV cache:** the saved attention keys and values for every token so far, so each new token only needs a little work.
+- **TTFT (time to first token):** how long until the first word of the answer appears.
+
+**Numbers and files**
+
+- **FP32 / FP16:** 32-bit and 16-bit decimal numbers. The engine always calculates in FP32. Weights can be stored in FP16 to save memory.
+- **Quantization:** storing weights in fewer bits (for example 4 or 8) with a scale per small block. It makes files and memory use much smaller.
+- **Q4_K_M, Q8_0, ...:** names of GGUF quantization types. The number is roughly the bits per weight.
+- **GGUF:** the model file format used by llama.cpp. It holds the weights (often quantized) and the settings.
+- **Memory mapping (mmap):** letting the operating system read a file straight into memory as it is needed, instead of copying it all at the start.
+
+**Engine terms**
+
+- **Adapter:** the code that knows how to run one architecture.
+- **Registry:** a list of the available parts (formats, adapters, tokenizers, backends) that the engine picks from.
+- **Backend / kernel:** code that does the math. A kernel does one operation, such as matrix multiply.
+- **GEMM:** general matrix multiply, the main operation in a model.
+- **BLIS:** a fast matrix math library bundled with the project.
+- **SIMD, AVX2, FMA:** CPU instructions that process several numbers at once.
+- **Auto-tuning:** measuring a few options on your CPU at start-up and keeping the fastest.
+- **Plugin:** a `.so` library that adds parts to the engine at run time.
+- **ABI:** the binary rules that let separately built code work together.
+- **Session:** one independent set of loaded model, settings and buffers.
+
+**Running across machines**
+
+- **Pipeline parallelism:** splitting the layers across machines. Each machine runs its layers and passes the result on.
+- **Tensor parallelism:** splitting each layer across machines (not built yet).
+- **Coordinator:** the `llm_loader` process that runs the conversation and sends work to the workers.
+- **Worker:** an `llm_worker` process that holds and runs part of the model.
+- **Shard / stage:** the part of the model one worker runs.

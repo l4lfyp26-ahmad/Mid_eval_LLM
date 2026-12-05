@@ -15,8 +15,7 @@ typedef struct LLM_RegistrySet LLM_RegistrySet;
    (KV-cache/stage operations) must have static lifetime. */
 LLM_RegistrySet *llm_registry_set_create(LLM_Error *error);
 void llm_registry_set_destroy(LLM_RegistrySet *set);
-/* Engine ownership leases defer registry and plugin destruction until the
-   last open engine closes. Do not race new engine opens against destroy. */
+/* Registries and plugins live until the last open engine closes. */
 LLM_Status llm_registry_set_retain(LLM_RegistrySet *set);
 void llm_registry_set_release(LLM_RegistrySet *set);
 LLM_Status llm_registry_set_freeze(LLM_RegistrySet *set, LLM_Error *error);

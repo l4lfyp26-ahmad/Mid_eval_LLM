@@ -16,7 +16,9 @@ typedef enum LLM_DataType
     LLM_DTYPE_I32,
     LLM_DTYPE_I64,
     LLM_DTYPE_Q4_PACKED,
-    LLM_DTYPE_Q8_BLOCK
+    LLM_DTYPE_Q8_BLOCK,
+    /* Weights kept in a GGML block format (F16, Q4_0 ... Q6_K). */
+    LLM_DTYPE_GGML_QUANT
 } LLM_DataType;
 
 typedef enum LLM_QuantizationKind

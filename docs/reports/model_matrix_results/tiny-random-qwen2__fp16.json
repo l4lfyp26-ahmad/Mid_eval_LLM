@@ -1,0 +1,85 @@
+{
+ "name": "tiny-random-qwen2",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--Jiqing--tiny-random-qwen2/snapshots/969ee18c66962024684058e7859adc0a4420c9eb",
+ "revision": "Jiqing/tiny-random-qwen2@969ee18c6696",
+ "variant": "fp16",
+ "gguf": null,
+ "model_type": "qwen2",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 8.8,
+   "bytes": 157035720
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "qwen2",
+   "expected_architecture": "qwen2",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "152064",
+    "context": "32768",
+    "hidden_size": "256",
+    "layers": "2"
+   },
+   "mismatches": {},
+   "load_seconds": 0.2
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 27,
+   "loaded_tensors": "27",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "7.75e-07",
+   "max_abs_logit": "1.49",
+   "tolerance": "0.00115",
+   "argmax_match": true,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute",
+   "error_vs_original_fp32": "0.000676"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=8.34465027e-07 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.7,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " Nä immerregation Nä时段PresenterPresenterPresenterPresenterPresenterPresenter(shortゝ(shortゝмерゝ LANDゝ LANDゝゝゝゝ",
+   "reference_text": " Nä immerregation Nä时段PresenterPresenterPresenterPresenterPresenterPresenter(shortゝ(shortゝмерゝ LANDゝ LANDゝゝゝゝ"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": "颜值(short rubbingفتر newPassword颜值 LAND.mapping hết � immer nature誊osphulation护理ulation nature jap兩 n",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "terPre",
+   "expected": " Nä immerregation Nä时段Presen",
+   "streamed": " Nä immerregation Nä时段Presen",
+   "nonstreamed": " Nä immerregation Nä时段Presen"
+  }
+ },
+ "started": "2026-12-03 15:59:14",
+ "finished": "2026-12-03 15:59:37"
+}

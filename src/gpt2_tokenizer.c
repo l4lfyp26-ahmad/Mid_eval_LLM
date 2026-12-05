@@ -46,6 +46,8 @@ struct GPT2Tokenizer
     int metaspace;
     int metaspace_prepend_always;
     int metaspace_prepend_first;
+    int normalizer_prepend; /* tokenizer.json Prepend("▁") normalizer */
+    int legacy_true;        /* tokenizer_config.json "legacy": true */
     int byte_fallback;
     int normalize_nfc;
     char byte_piece[256][5];
@@ -725,7 +727,13 @@ GPT2Tokenizer *gpt2_tokenizer_load(const char *dir)
                 const char *meta = pretokenizer ? strstr(pretokenizer, "\"Metaspace\"") : NULL;
                 t->metaspace = prep != NULL || meta != NULL;
                 t->metaspace_prepend_always = 0;
-                t->metaspace_prepend_first = prep != NULL ||
+                /* Two HF rules: Prepend("▁") adds "▁" to every non-empty segment,
+                   while Metaspace(first) adds it only to the first segment when
+                   the text doesn't start with a space. Transformers 5.x uses
+                   Metaspace(first) unless tokenizer_config.json says
+                   "legacy": true. */
+                t->normalizer_prepend = prep != NULL && t->legacy_true;
+                t->metaspace_prepend_first = (prep != NULL && !t->legacy_true) ||
                     (meta && !strstr(meta, "\"prepend_scheme\": \"never\""));
                 if (t->metaspace && !t->add_bos_configured && t->bos_id != UINT32_MAX)
                     t->add_bos = strstr(json, "\"TemplateProcessing\"") != NULL;
@@ -799,6 +807,13 @@ static int load_tokenizer_config(GPT2Tokenizer *t, const char *dir)
     if (tokenizer_class && strstr(tokenizer_class, "Qwen"))
         t->qwen_bytelevel = 1;
     free(tokenizer_class);
+    const char *legacy = strstr(buf, "\"legacy\"");
+    if (legacy && (legacy = strchr(legacy, ':')))
+    {
+        while (isspace((unsigned char)*++legacy))
+            ;
+        t->legacy_true = !strncmp(legacy, "true", 4);
+    }
     const char *bosflag = strstr(buf, "\"add_bos_token\"");
     if (bosflag && (bosflag = strchr(bosflag, ':')))
     {
@@ -1015,7 +1030,7 @@ static int metaspace_segment(GPT2Tokenizer *t, const char *text, size_t length,
                              size_t *capacity)
 {
     static const char marker[] = "\xe2\x96\x81";
-    size_t prefix = t->metaspace_prepend_always ||
+    size_t prefix = (t->normalizer_prepend && length) || t->metaspace_prepend_always ||
         (t->metaspace_prepend_first && first_segment && (!length || text[0] != ' '));
     if (length > (SIZE_MAX - 4) / 3) return -1;
     size_t normalized_cap = length * 3 + 4, normalized_len = 0;

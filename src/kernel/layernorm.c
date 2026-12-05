@@ -1,6 +1,8 @@
 #include "../../include/kernel/layernorm.h"
 #include "../../include/backend.h"
+#include "../../include/llm/precision.h"
 #include <math.h>
+#include <stdlib.h>
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
 #define HAVE_X86_INTRINSICS 1
@@ -61,20 +63,40 @@ void layernorm(const float*embed,const float*weight,const float*bias,float*y,
     layernorm_scalar(embed,weight,bias,y,seq_len,embed_dim,eps);
 }
 
-void layernorm_tensor(const float *embed, const Tensor *weight, const Tensor *bias,
-                      float *y, size_t rows, size_t dim, float eps)
+int layernorm_tensor(const float *embed, const Tensor *weight, const Tensor *bias,
+                     float *y, size_t rows, size_t dim, float eps)
 {
     if (!embed || !weight || !bias || !y || !rows || !dim)
-        return;
+        return -1;
     if ((weight->dtype != LLM_DTYPE_F32 && weight->dtype != LLM_DTYPE_F16 && weight->dtype != LLM_DTYPE_UNSPECIFIED) ||
         (bias->dtype != LLM_DTYPE_F32 && bias->dtype != LLM_DTYPE_F16 && bias->dtype != LLM_DTYPE_UNSPECIFIED))
-        return;
+        return -1;
+    if ((weight->element_count && weight->element_count < dim) ||
+        (bias->element_count && bias->element_count < dim))
+        return -1;
     if (weight->data && bias->data) {
         layernorm(embed, weight->data, bias->data, y, rows, dim, eps);
-        return;
+        return 0;
     }
     if (weight->element_count < dim || bias->element_count < dim)
-        return;
+        return -1;
+    /* Non-F32 weight/bias (FP16 custom format): convert once, then use the
+       vectorized kernel (the per-element scalar path was 30-44x slower). */
+    float stack_wb[2 * 2048];
+    float *wb = dim <= 2048 ? stack_wb : malloc(2 * dim * sizeof(float));
+    if (wb) {
+        for (size_t j = 0; j < dim; ++j) {
+            wb[j] = weight->data ? weight->data[j] :
+                    weight->dtype == LLM_DTYPE_F16 && weight->storage ?
+                    llm_fp16_to_float(((const uint16_t *)weight->storage)[j]) : tensor_value_f32(weight, j);
+            wb[dim + j] = bias->data ? bias->data[j] :
+                    bias->dtype == LLM_DTYPE_F16 && bias->storage ?
+                    llm_fp16_to_float(((const uint16_t *)bias->storage)[j]) : tensor_value_f32(bias, j);
+        }
+        layernorm(embed, wb, wb + dim, y, rows, dim, eps);
+        if (wb != stack_wb) free(wb);
+        return 0;
+    }
     for (size_t r = 0; r < rows; ++r) {
         const float *x = embed + r * dim;
         float *out = y + r * dim;
@@ -91,4 +113,5 @@ void layernorm_tensor(const float *embed, const Tensor *weight, const Tensor *bi
             out[j] = fmaf((float)(x[j] - mean) * inverse,
                           tensor_value_f32(weight, j), tensor_value_f32(bias, j));
     }
+    return 0;
 }

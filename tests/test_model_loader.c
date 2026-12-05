@@ -94,40 +94,53 @@ static int write_fp16_fixture(char path[], int misalign)
 
 int main(void)
 {
-    char valid[] = "/tmp/llm-loader-valid-XXXXXX";
-    const uint64_t data_offset = sizeof(HeaderV1) + sizeof(Tensor_Entry);
-    if (write_fixture(valid, data_offset, 2 * sizeof(float)) != 0)
-        return 1;
-    ModelFile *m = gpt2_load(valid);
-    TensorStore *s = m ? load_all_tensors(m) : NULL;
-    Tensor *t = tensor_store_get(s, "test.weight");
-    int ok = s && s->resident_bytes == 2 * sizeof(float) && t && t->ndim == 1 && t->shape[0] == 2 && t->element_count == 2 &&
-             t->dtype == LLM_DTYPE_F32 && t->storage == t->data && t->nbytes == 2 * sizeof(float) &&
-             ((float *)t->data)[0] == 1.25f && ((float *)t->data)[1] == -2.5f;
-    tensor_store_destroy(s);
-    model_file_destroy(m);
-    if (!ok) {
-        fprintf(stderr, "valid v1 model fixture did not load\n");
+    /* FP32 and FP16 files load the same with and without mmap, and mapped
+       tensors stay valid after the file is closed or deleted. */
+    for (int use_map = 0; use_map < 2; ++use_map) {
+        setenv("LLM_MMAP", use_map ? "1" : "0", 1);
+        char valid[] = "/tmp/llm-loader-valid-XXXXXX";
+        const uint64_t data_offset = sizeof(HeaderV1) + sizeof(Tensor_Entry);
+        if (write_fixture(valid, data_offset, 2 * sizeof(float)) != 0)
+            return 1;
+        ModelFile *m = gpt2_load(valid);
+        TensorStore *s = m ? load_all_tensors(m) : NULL;
+        model_file_destroy(m);   /* closes the FILE; tensors must survive */
         unlink(valid);
-        return 1;
-    }
+        Tensor *t = tensor_store_get(s, "test.weight");
+        int ok = s && s->resident_bytes == 2 * sizeof(float) && t && t->ndim == 1 && t->shape[0] == 2 && t->element_count == 2 &&
+                 t->dtype == LLM_DTYPE_F32 && t->storage == t->data && t->nbytes == 2 * sizeof(float) &&
+                 ((float *)t->data)[0] == 1.25f && ((float *)t->data)[1] == -2.5f &&
+                 t->owns_storage == !use_map && (s->mapping != NULL) == use_map &&
+                 s->mapped_bytes == (use_map ? 2 * sizeof(float) : 0) &&
+                 (!use_map || ((char *)t->storage >= (char *)s->mapping &&
+                               (char *)t->storage + t->nbytes <= (char *)s->mapping + s->mapping_size));
+        tensor_store_destroy(s);
+        if (!ok) {
+            fprintf(stderr, "valid v1 model fixture did not load (LLM_MMAP=%d)\n", use_map);
+            return 1;
+        }
 
-    char fp16[] = "/tmp/llm-loader-fp16-XXXXXX";
-    if (write_fp16_fixture(fp16, 0) != 0) return 1;
-    m = gpt2_load(fp16);
-    s = m ? load_all_tensors(m) : NULL;
-    t = tensor_store_get(s, "test.weight");
-    ok = m && m->weight_dtype == MODEL_WEIGHT_FP16 && s && s->resident_bytes == 2 * sizeof(uint16_t) &&
-         t && t->dtype == LLM_DTYPE_F16 && t->data == NULL && t->storage != NULL &&
-         t->owns_storage && t->element_count == 2 && t->nbytes == 2 * sizeof(uint16_t) &&
-         tensor_value_f32(t, 0) == 1.25f && tensor_value_f32(t, 1) == -2.5f;
-    tensor_store_destroy(s);
-    model_file_destroy(m);
-    unlink(fp16);
-    if (!ok) {
-        fprintf(stderr, "FP16 v3 storage did not load to the FP32 adapter representation\n");
-        return 1;
+        char fp16[] = "/tmp/llm-loader-fp16-XXXXXX";
+        if (write_fp16_fixture(fp16, 0) != 0) return 1;
+        m = gpt2_load(fp16);
+        s = m ? load_all_tensors(m) : NULL;
+        t = tensor_store_get(s, "test.weight");
+        ok = m && m->weight_dtype == MODEL_WEIGHT_FP16 && s && s->resident_bytes == 2 * sizeof(uint16_t) &&
+             t && t->dtype == LLM_DTYPE_F16 && t->data == NULL && t->storage != NULL &&
+             t->owns_storage == !use_map && (s->mapping != NULL) == use_map &&
+             t->element_count == 2 && t->nbytes == 2 * sizeof(uint16_t);
+        model_file_destroy(m);
+        unlink(fp16);
+        ok = ok && tensor_value_f32(t, 0) == 1.25f && tensor_value_f32(t, 1) == -2.5f;
+        tensor_store_destroy(s);
+        if (!ok) {
+            fprintf(stderr, "FP16 v3 storage did not load to the FP32 adapter representation (LLM_MMAP=%d)\n", use_map);
+            return 1;
+        }
     }
+    unsetenv("LLM_MMAP");
+    ModelFile *m;
+    const uint64_t data_offset = sizeof(HeaderV1) + sizeof(Tensor_Entry);
     char misaligned[] = "/tmp/llm-loader-fp16-misaligned-XXXXXX";
     if (write_fp16_fixture(misaligned, 1) != 0) return 1;
     m = gpt2_load(misaligned);
@@ -137,7 +150,6 @@ int main(void)
         fprintf(stderr, "loader accepted misaligned FP16 tensor storage\n");
         return 1;
     }
-    unlink(valid);
 
     char unknown_arch[] = "/tmp/llm-loader-unknown-arch-XXXXXX";
     if (write_unknown_arch_fixture(unknown_arch) != 0)
@@ -175,6 +187,6 @@ int main(void)
         fprintf(stderr, "loader accepted a tensor byte-size/shape mismatch\n");
         return 1;
     }
-    puts("model loader bounds and shape checks: ok");
+    puts("model loader bounds and shape checks (copy and mmap loading): ok");
     return 0;
 }

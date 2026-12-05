@@ -1,0 +1,17 @@
+{
+ "name": "tiny-random-phi",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--hf-internal-testing--tiny-random-PhiForCausalLM/snapshots/9b206cc207547da465e2b03236be6359cd268e51",
+ "revision": "hf-internal-testing/tiny-random-PhiForCausalLM@9b206cc20754",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "phi",
+ "checks": {
+  "convert": {
+   "status": "fail",
+   "stage": "architecture",
+   "error": "Unsupported architecture 'phi'. Registered converters support: gpt2, llama, mistral, qwen2."
+  }
+ },
+ "started": "2026-12-03 15:59:43",
+ "finished": "2026-12-03 15:59:51"
+}

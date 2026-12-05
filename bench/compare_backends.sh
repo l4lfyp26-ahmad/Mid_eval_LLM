@@ -7,7 +7,7 @@ fi
 model=$1
 tokenizer=$2
 shift 2
-bench=${ENGINE_BENCH:-./engine_bench}
+bench=${ENGINE_BENCH:-build/engine_bench}
 for backend in auto portable avx2; do
   "$bench" "$model" "$tokenizer" --backend "$backend" "$@"
 done

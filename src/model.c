@@ -23,6 +23,17 @@ static void destroy_gpt2(void *instance)
         free(model);
     }
 }
+static void *gpt2_cache_create_adapter(const void *p)
+{
+    return gpt2_kv_cache_create((const GPT2Model *)p);
+}
+static void gpt2_cache_destroy_adapter(void *p) { gpt2_kv_cache_destroy(p); }
+static void gpt2_cache_reset_adapter(void *p) { gpt2_kv_cache_reset(p); }
+static int gpt2_forward_cached_adapter(void *model, void *cache, const uint32_t *tokens,
+                                      uint32_t count, float *logits)
+{
+    return gpt2_forward_cached(model, cache, tokens, count, logits);
+}
 static uint32_t gpt2_vocab(const void *p) { return ((const GPT2Model *)p)->vocab_size; }
 static uint32_t gpt2_context(const void *p) { return ((const GPT2Model *)p)->context_size; }
 static uint32_t gpt2_hidden(const void *p) { return ((const GPT2Model *)p)->hidden_size; }
@@ -61,7 +72,8 @@ static int llama_forward_cached_adapter(void *model, void *cache, const uint32_t
 static const ModelAdapter adapters[] = {
     {MODEL_GPT2, "gpt2", load_gpt2, forward_gpt2, destroy_gpt2,
      gpt2_vocab, gpt2_context, gpt2_hidden, gpt2_heads, gpt2_intermediate,
-     NULL, NULL, NULL, NULL},
+     gpt2_cache_create_adapter, gpt2_cache_destroy_adapter, gpt2_cache_reset_adapter,
+     gpt2_forward_cached_adapter},
     {MODEL_LLAMA_FAMILY, "llama-family", load_llama_family, forward_llama_family, destroy_llama_family,
      llama_vocab, llama_context, llama_hidden, llama_heads, llama_intermediate,
      llama_cache_create_adapter, llama_cache_destroy_adapter, llama_cache_reset_adapter,

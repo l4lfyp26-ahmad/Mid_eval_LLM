@@ -1,5 +1,6 @@
 #include "../include/sentencepiece_bridge.h"
 
+int llm_sp_available(void) { return 0; }
 void *llm_sp_load(const char *path) { (void)path; return NULL; }
 void llm_sp_free(void *processor) { (void)processor; }
 int llm_sp_encode(void *processor, const char *text, uint32_t **ids, size_t *count)

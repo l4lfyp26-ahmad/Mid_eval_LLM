@@ -90,7 +90,7 @@ GPT2Model *gpt2_create(TensorStore *store,Model_Header header)
     model->ln_f.bias_tensor = t;
     if (!has_shape(store, "ln_f.bias", 1, model->hidden_size, 0)) goto error;
 
-    // bolcks 1-12
+    // blocks 1-12
         for (uint32_t i = 0; i < model->num_layers; i++) {
 
         char name[64];

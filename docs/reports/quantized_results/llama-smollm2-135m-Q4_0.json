@@ -1,0 +1,91 @@
+{
+ "name": "llama-smollm2-135m-Q4_0",
+ "checkpoint": ".cache/hf/models--HuggingFaceTB--SmolLM2-135M/snapshots/93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
+ "revision": "QuantFactory/SmolLM2-135M-GGUF@d948db3614be",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--QuantFactory--SmolLM2-135M-GGUF/snapshots/d948db3614be18259a175aafd7689a70f1cb4e2f/SmolLM2-135M.Q4_0.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "3.81e-05",
+   "max_abs_logit": "17.2",
+   "tolerance": "0.00272",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q4_0': 210}",
+   "error_vs_original_fp32": "6.83"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "2.43e-05",
+   "tolerance": "0.00287",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=1.90734863e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.7,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q4_0': 210}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the capital of the United States.\n\nThe United States is a country that has a long history of exploration and colonizati",
+   "reference_text": " the capital of the United States.\n\nThe United States is a country that has a long history of exploration and colonizati"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " the capital of the United States. It is also the capital of a much larger and larger empire which i",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "ited S",
+   "expected": " the capital of the Un",
+   "streamed": " the capital of the Un",
+   "nonstreamed": " the capital of the Un"
+  }
+ },
+ "started": "2026-12-03 16:48:37",
+ "finished": "2026-12-03 16:48:50"
+}

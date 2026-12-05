@@ -3,6 +3,8 @@
 #include "../include/kernel/linear.h"
 #include "../include/kernel/rope.h"
 #include "../include/kernel/rmsnorm.h"
+#include "../include/kernel/attention.h"
+#include "../include/kv_store.h"
 #include "../include/backend.h"
 #include <math.h>
 #include <stdlib.h>
@@ -12,16 +14,17 @@
 
 struct LlamaKVCache
 {
-    uint32_t capacity;
-    uint32_t length;
-    uint32_t layer_count;
+    uint32_t max_tokens;  /* model context length */
+    uint32_t length;      /* tokens currently cached */
+    uint32_t layer_begin; /* first model layer this cache stores */
+    uint32_t layer_count; /* layers stored: [layer_begin, layer_begin + layer_count) */
     size_t kv_width;
-    float *keys;
-    float *values;
-    float *scores;
+    KVStore store;        /* grows on demand up to max_tokens; unused if layer_count == 0 */
     float *scratch_x, *scratch_norm, *scratch_q, *scratch_k, *scratch_v;
     float *scratch_ctx, *scratch_proj, *scratch_gate, *scratch_up, *scratch_down;
     size_t scratch_tokens;
+    float *rope_cos, *rope_sin;   /* RoPE table for the positions of one call */
+    size_t rope_rows;
 };
 
 static int checked_mul_size(size_t a, size_t b, size_t *out)
@@ -132,8 +135,10 @@ LlamaModel *llama_create(TensorStore *s, Model_Header h)
     m->lm_head_tensor = get(s, "lm_head.weight", 0);
     m->lm_head = m->lm_head_tensor ? m->lm_head_tensor->data : NULL;
     if (!m->lm_head_tensor) {
+        /* Tied head: reuse tok_embeddings, stored as [vocab, hidden]. */
         m->lm_head_tensor = m->embed_tensor;
         m->lm_head = m->embed;
+        m->lm_head_tied = 1;
     }
     if (!has_shape(s, "tok_embeddings.weight", 2, h.vocab_size, h.hidden_size) ||
         !has_shape(s, "norm.weight", 1, h.hidden_size, 0) ||
@@ -208,6 +213,16 @@ static float gated_activation(const LlamaModel *m, float x)
     return x / (1.f + expf(-x));
 }
 
+/* Project the final hidden state of one token onto the vocabulary. */
+static int llama_logits(const LlamaModel *m, const float *hidden, float *logits)
+{
+    if (m->lm_head_tied)
+        return linear_tensor_rows(hidden, m->lm_head_tensor, logits, 1,
+                                  m->hidden_size, m->vocab_size);
+    return linear_tensor(hidden, m->lm_head_tensor, NULL, logits, 1,
+                         m->hidden_size, m->vocab_size);
+}
+
 void llama_destroy(LlamaModel *m)
 {
     if (m)
@@ -215,39 +230,6 @@ void llama_destroy(LlamaModel *m)
         free(m->blocks);
         free(m);
     }
-}
-static void attn_head(const float *q, const float *k, const float *v, float *out, float *scores, size_t seq, size_t d, size_t qstride, size_t kvstride, size_t ostride, size_t window)
-{
-    const float one = 1.f, zero = 0.f;
-    engine_sgemm(BLIS_NO_TRANSPOSE, BLIS_TRANSPOSE, (dim_t)seq, (dim_t)seq, (dim_t)d, &one, q, (inc_t)qstride, 1, k, (inc_t)kvstride, 1, &zero, scores, (inc_t)seq, 1);
-    float scale = 1.f / sqrtf((float)d);
-    for (size_t i = 0; i < seq; i++)
-    {
-        float mx = -INFINITY;
-        for (size_t j = 0; j < seq; j++)
-        {
-            float *z = &scores[i * seq + j];
-            if (j > i || (window && i - j >= window))
-                *z = -INFINITY;
-            else
-            {
-                *z *= scale;
-                if (*z > mx)
-                    mx = *z;
-            }
-        }
-        double sum = 0;
-        for (size_t j = 0; j < seq; j++)
-        {
-            float *z = &scores[i * seq + j];
-            *z = isinf(*z) ? 0.f : expf(*z - mx);
-            sum += *z;
-        }
-        float inv = sum ? 1.f / (float)sum : 0;
-        for (size_t j = 0; j < seq; j++)
-            scores[i * seq + j] *= inv;
-    }
-    engine_sgemm(BLIS_NO_TRANSPOSE, BLIS_NO_TRANSPOSE, (dim_t)seq, (dim_t)d, (dim_t)seq, &one, scores, (inc_t)seq, 1, v, (inc_t)kvstride, 1, &zero, out, (inc_t)ostride, 1);
 }
 int llama_forward(LlamaModel *m, const uint32_t *tokens, uint32_t n, float *logits)
 {
@@ -257,62 +239,72 @@ int llama_forward(LlamaModel *m, const uint32_t *tokens, uint32_t n, float *logi
         !m->embed_tensor || !m->final_norm_tensor || !m->blocks)
         return -1;
     size_t h = m->hidden_size, d = h / m->num_heads, kvh = m->num_kv_heads;
-    size_t kv, inter = m->intermediate_size, seq = n, seq_h, seq_kv, seq_inter, seq_scores;
+    size_t kv, inter = m->intermediate_size, seq = n, seq_h, seq_kv, seq_inter;
     if (!checked_mul_size(kvh, d, &kv) || !checked_mul_size(seq, h, &seq_h) ||
         !checked_mul_size(seq, kv, &seq_kv) || !checked_mul_size(seq, inter, &seq_inter) ||
-        !checked_mul_size(seq, seq, &seq_scores) || seq_h > SIZE_MAX / sizeof(float) ||
-        seq_kv > SIZE_MAX / sizeof(float) || seq_inter > SIZE_MAX / sizeof(float) ||
-        seq_scores > SIZE_MAX / sizeof(float)) return -1;
+        seq_h > SIZE_MAX / sizeof(float) || seq_kv > SIZE_MAX / sizeof(float) ||
+        seq_inter > SIZE_MAX / sizeof(float)) return -1;
     float *x = alloc_floats(seq_h), *norm = alloc_floats(seq_h), *q = alloc_floats(seq_h);
     float *k = alloc_floats(seq_kv), *v = alloc_floats(seq_kv), *ctx = alloc_floats(seq_h);
-    float *scores = alloc_floats(seq_scores), *proj = alloc_floats(seq_h);
+    /* RoPE angles depend only on position: one table for all layers, Q and K. */
+    float *rope_cos = alloc_floats(seq * (d / 2)), *rope_sin = alloc_floats(seq * (d / 2));
+    float *proj = alloc_floats(seq_h);
     float *gate = alloc_floats(seq_inter), *up = alloc_floats(seq_inter), *down = alloc_floats(seq_h);
-    if (!x || !norm || !q || !k || !v || !ctx || !scores || !proj || !gate || !up || !down)
+    if (!x || !norm || !q || !k || !v || !ctx || !rope_cos || !rope_sin || !proj || !gate || !up || !down)
         goto fail;
     for (size_t p = 0; p < seq; p++)
     {
         if (tokens[p] >= m->vocab_size)
             goto fail;
-        for (size_t j = 0; j < h; ++j)
-            x[p * h + j] = tensor_value_f32(m->embed_tensor, (size_t)tokens[p] * h + j);
+        if (tensor_copy_row_f32(m->embed_tensor, tokens[p], h, x + p * h))
+            goto fail;
     }
+    if (rope_table(rope_cos, rope_sin, seq, d, 0, m->rope_theta)) goto fail;
     for (uint32_t l = 0; l < m->num_layers; l++)
     {
         LlamaBlock *b = &m->blocks[l];
-        rmsnorm_tensor(x, b->attention_norm_tensor, norm, seq, h, m->norm_eps);
-        linear_tensor(norm, b->wq.weight_tensor, b->wq.bias_tensor, q, seq, h, h);
-        linear_tensor(norm, b->wk.weight_tensor, b->wk.bias_tensor, k, seq, h, kv);
-        linear_tensor(norm, b->wv.weight_tensor, b->wv.bias_tensor, v, seq, h, kv);
-        if (rope_apply(q, seq, m->num_heads, d, 0, m->rope_theta) ||
-            rope_apply(k, seq, kvh, d, 0, m->rope_theta))
-            goto fail;
-        memset(ctx, 0, seq_h * sizeof(float));
-        for (size_t head = 0; head < m->num_heads; head++)
-        {
-            size_t kh = head / (m->num_heads / kvh);
-            attn_head(q + head * d, k + kh * d, v + kh * d, ctx + head * d, scores, seq, d, h, kv, h, m->sliding_window);
+        if (rmsnorm_tensor(x, b->attention_norm_tensor, norm, seq, h, m->norm_eps)) goto fail;
+        {   /* Q, K and V share the input: one dispatch for all three */
+            const Tensor *const w3[3] = {b->wq.weight_tensor, b->wk.weight_tensor, b->wv.weight_tensor};
+            const Tensor *const b3[3] = {b->wq.bias_tensor, b->wk.bias_tensor, b->wv.bias_tensor};
+            float *const y3[3] = {q, k, v};
+            const size_t o3[3] = {h, kv, kv};
+            if (linear_tensor_multi(norm, seq, h, 3, w3, b3, y3, o3)) goto fail;
         }
-        linear_tensor(ctx, b->wo.weight_tensor, b->wo.bias_tensor, proj, seq, h, h);
+        if (rope_apply_table(q, seq, m->num_heads, d, rope_cos, rope_sin) ||
+            rope_apply_table(k, seq, kvh, d, rope_cos, rope_sin))
+            goto fail;
+        /* Uncached forward = cached attention with an empty past. */
+        if (attention_cached(q, h, k, v, kv, ctx, h, NULL, seq, 0, m->num_heads, kvh, d,
+                             m->sliding_window))
+            goto fail;
+        if (linear_tensor(ctx, b->wo.weight_tensor, b->wo.bias_tensor, proj, seq, h, h)) goto fail;
         for (size_t z = 0; z < seq * h; z++)
             x[z] += proj[z];
-        rmsnorm_tensor(x, b->ffn_norm_tensor, norm, seq, h, m->norm_eps);
-        linear_tensor(norm, b->gate.weight_tensor, b->gate.bias_tensor, gate, seq, h, inter);
-        linear_tensor(norm, b->up.weight_tensor, b->up.bias_tensor, up, seq, h, inter);
+        if (rmsnorm_tensor(x, b->ffn_norm_tensor, norm, seq, h, m->norm_eps)) goto fail;
+        {   /* gate and up share the input: one dispatch for both */
+            const Tensor *const w2[2] = {b->gate.weight_tensor, b->up.weight_tensor};
+            const Tensor *const b2[2] = {b->gate.bias_tensor, b->up.bias_tensor};
+            float *const y2[2] = {gate, up};
+            const size_t o2[2] = {inter, inter};
+            if (linear_tensor_multi(norm, seq, h, 2, w2, b2, y2, o2)) goto fail;
+        }
         for (size_t z = 0; z < seq * inter; z++)
             gate[z] = gated_activation(m, gate[z]) * up[z];
-        linear_tensor(gate, b->down.weight_tensor, b->down.bias_tensor, down, seq, inter, h);
+        if (linear_tensor(gate, b->down.weight_tensor, b->down.bias_tensor, down, seq, inter, h)) goto fail;
         for (size_t z = 0; z < seq * h; z++)
             x[z] += down[z];
     }
-    rmsnorm_tensor(x, m->final_norm_tensor, norm, seq, h, m->norm_eps);
-    linear_tensor(norm + (seq - 1) * h, m->lm_head_tensor, NULL, logits, 1, h, m->vocab_size);
+    if (rmsnorm_tensor(x, m->final_norm_tensor, norm, seq, h, m->norm_eps)) goto fail;
+    if (llama_logits(m, norm + (seq - 1) * h, logits)) goto fail;
     free(x);
     free(norm);
     free(q);
     free(k);
     free(v);
     free(ctx);
-    free(scores);
+    free(rope_cos);
+    free(rope_sin);
     free(proj);
     free(gate);
     free(up);
@@ -325,7 +317,8 @@ fail:
     free(k);
     free(v);
     free(ctx);
-    free(scores);
+    free(rope_cos);
+    free(rope_sin);
     free(proj);
     free(gate);
     free(up);
@@ -335,29 +328,35 @@ fail:
 
 LlamaKVCache *llama_kv_cache_create(const LlamaModel *m)
 {
-    if (!m || !m->context_size || !m->num_layers || !m->num_heads ||
+    return m ? llama_kv_cache_create_range(m, 0, m->num_layers) : NULL;
+}
+
+LlamaKVCache *llama_kv_cache_create_range(const LlamaModel *m, uint32_t layer_begin,
+                                          uint32_t layer_end)
+{
+    if (!m || layer_begin > layer_end || layer_end > m->num_layers ||
+        !m->context_size || !m->num_layers || !m->num_heads ||
         !m->num_kv_heads || m->num_heads % m->num_kv_heads ||
         m->hidden_size % m->num_heads)
         return NULL;
-    size_t kv, tokens, values;
+    size_t kv;
     if (!checked_mul_size((size_t)m->num_kv_heads,
-                          m->hidden_size / m->num_heads, &kv) || !kv ||
-        !checked_mul_size((size_t)m->num_layers, m->context_size, &tokens) ||
-        !checked_mul_size(tokens, kv, &values) || values > SIZE_MAX / sizeof(float))
+                          m->hidden_size / m->num_heads, &kv) || !kv)
         return NULL;
     LlamaKVCache *c = calloc(1, sizeof(*c));
     if (!c)
         return NULL;
-    c->keys = alloc_floats(values);
-    c->values = alloc_floats(values);
-    c->scores = alloc_floats(m->context_size);
-    if (!c->keys || !c->values || !c->scores)
+    /* Starts small and grows as tokens arrive. A shard with no layers needs
+       no store. */
+    if (layer_end > layer_begin &&
+        kv_store_init(&c->store, layer_end - layer_begin, kv, m->context_size))
     {
-        llama_kv_cache_destroy(c);
+        free(c);
         return NULL;
     }
-    c->capacity = m->context_size;
-    c->layer_count = m->num_layers;
+    c->max_tokens = m->context_size;
+    c->layer_begin = layer_begin;
+    c->layer_count = layer_end - layer_begin;
     c->kv_width = kv;
     return c;
 }
@@ -366,13 +365,12 @@ void llama_kv_cache_destroy(LlamaKVCache *c)
 {
     if (c)
     {
-        free(c->keys);
-        free(c->values);
-        free(c->scores);
+        kv_store_free(&c->store);
         free(c->scratch_x); free(c->scratch_norm); free(c->scratch_q);
         free(c->scratch_k); free(c->scratch_v); free(c->scratch_ctx);
         free(c->scratch_proj); free(c->scratch_gate); free(c->scratch_up);
         free(c->scratch_down);
+        free(c->rope_cos); free(c->rope_sin);
         free(c);
     }
 }
@@ -383,15 +381,35 @@ void llama_kv_cache_reset(LlamaKVCache *c)
         c->length = 0;
 }
 
+uint32_t llama_kv_cache_length(const LlamaKVCache *c)
+{
+    return c ? c->length : 0;
+}
+
 int llama_forward_cached(LlamaModel *m, LlamaKVCache *c,
                          const uint32_t *tokens, uint32_t n, float *logits)
 {
-    if (!m || !c || !tokens || !n || !logits || !m->num_heads ||
+    if (!m || !tokens || !logits)
+        return -1;
+    return llama_forward_range(m, c, 0, m->num_layers, tokens, NULL, n, NULL, logits);
+}
+
+int llama_forward_range(LlamaModel *m, LlamaKVCache *c, uint32_t layer_begin,
+                        uint32_t layer_end, const uint32_t *tokens,
+                        const float *hidden_in, uint32_t n, float *hidden_out,
+                        float *logits)
+{
+    /* One input (token ids or hidden states) and one output (last-token logits
+       or hidden states). */
+    if (!m || !c || !n || !m->num_heads || (!tokens) == (!hidden_in) ||
+        (!logits) == (!hidden_out) || layer_begin > layer_end ||
+        layer_end > m->num_layers ||
         !m->num_kv_heads || !m->num_layers || m->hidden_size % m->num_heads ||
         m->num_heads % m->num_kv_heads || !m->blocks || !m->embed_tensor ||
-        !m->final_norm_tensor || c->layer_count != m->num_layers ||
-        c->capacity != m->context_size || c->length > c->capacity ||
-        n > c->capacity - c->length ||
+        !m->final_norm_tensor || c->layer_begin != layer_begin ||
+        c->layer_count != layer_end - layer_begin ||
+        c->max_tokens != m->context_size || c->length > c->max_tokens ||
+        n > c->max_tokens - c->length ||
         c->kv_width != (size_t)m->num_kv_heads * (m->hidden_size / m->num_heads))
         return -1;
     const size_t past = c->length, total = past + n;
@@ -399,98 +417,82 @@ int llama_forward_cached(LlamaModel *m, LlamaKVCache *c,
     const size_t kvh = m->num_kv_heads, kv = c->kv_width, inter = m->intermediate_size;
     size_t n_h, n_kv, n_inter;
     if (!checked_mul_size(n, h, &n_h) || !checked_mul_size(n, kv, &n_kv) ||
-        !checked_mul_size(n, inter, &n_inter) || n_h > SIZE_MAX / sizeof(float) ||
-        n_kv > SIZE_MAX / sizeof(float) || n_inter > SIZE_MAX / sizeof(float) ||
-        total > SIZE_MAX / sizeof(float))
+        !checked_mul_size(n, inter, &n_inter) ||
+        n_h > SIZE_MAX / sizeof(float) || n_kv > SIZE_MAX / sizeof(float) ||
+        n_inter > SIZE_MAX / sizeof(float))
         return -1;
-    if (total > c->capacity || !c->scores ||
+    if ((c->layer_count && kv_store_reserve(&c->store, total, past)) ||
         !cache_workspace_reserve(c, n, h, kv, inter))
         goto cached_fail;
     float *x = c->scratch_x, *norm = c->scratch_norm, *q = c->scratch_q;
     float *k = c->scratch_k, *v = c->scratch_v, *ctx = c->scratch_ctx;
-    float *scores = c->scores, *proj = c->scratch_proj, *gate = c->scratch_gate;
+    float *proj = c->scratch_proj, *gate = c->scratch_gate;
     float *up = c->scratch_up, *down = c->scratch_down;
-    for (size_t p = 0; p < n; ++p)
-    {
-        if (tokens[p] >= m->vocab_size)
-            goto cached_fail;
-        for (size_t j = 0; j < h; ++j)
-            x[p * h + j] = tensor_value_f32(m->embed_tensor, (size_t)tokens[p] * h + j);
+    /* RoPE angles depend only on position: one table for every layer. */
+    if (n > c->rope_rows) {
+        float *rc = realloc(c->rope_cos, n * (d / 2) * sizeof(float));
+        if (rc) c->rope_cos = rc;
+        float *rs = realloc(c->rope_sin, n * (d / 2) * sizeof(float));
+        if (rs) c->rope_sin = rs;
+        if (!rc || !rs) goto cached_fail;
+        c->rope_rows = n;
     }
-    for (uint32_t layer = 0; layer < m->num_layers; ++layer)
+    if (rope_table(c->rope_cos, c->rope_sin, n, d, past, m->rope_theta)) goto cached_fail;
+    if (tokens) {
+        for (size_t p = 0; p < n; ++p)
+        {
+            if (tokens[p] >= m->vocab_size)
+                goto cached_fail;
+            if (tensor_copy_row_f32(m->embed_tensor, tokens[p], h, x + p * h))
+                goto cached_fail;
+        }
+    } else {
+        memcpy(x, hidden_in, n_h * sizeof(float));
+    }
+    for (uint32_t layer = layer_begin; layer < layer_end; ++layer)
     {
         LlamaBlock *b = &m->blocks[layer];
-        const size_t layer_offset = (size_t)layer * c->capacity * kv;
-        float *layer_keys = c->keys + layer_offset;
-        float *layer_values = c->values + layer_offset;
-        rmsnorm_tensor(x, b->attention_norm_tensor, norm, n, h, m->norm_eps);
-        linear_tensor(norm, b->wq.weight_tensor, b->wq.bias_tensor, q, n, h, h);
-        linear_tensor(norm, b->wk.weight_tensor, b->wk.bias_tensor, k, n, h, kv);
-        linear_tensor(norm, b->wv.weight_tensor, b->wv.bias_tensor, v, n, h, kv);
-        if (rope_apply(q, n, m->num_heads, d, past, m->rope_theta) ||
-            rope_apply(k, n, kvh, d, past, m->rope_theta))
+        float *layer_keys = kv_store_layer_keys(&c->store, layer - layer_begin);
+        float *layer_values = kv_store_layer_values(&c->store, layer - layer_begin);
+        if (rmsnorm_tensor(x, b->attention_norm_tensor, norm, n, h, m->norm_eps)) goto cached_fail;
+        {   /* Q, K and V share the input: one dispatch for all three */
+            const Tensor *const w3[3] = {b->wq.weight_tensor, b->wk.weight_tensor, b->wv.weight_tensor};
+            const Tensor *const b3[3] = {b->wq.bias_tensor, b->wk.bias_tensor, b->wv.bias_tensor};
+            float *const y3[3] = {q, k, v};
+            const size_t o3[3] = {h, kv, kv};
+            if (linear_tensor_multi(norm, n, h, 3, w3, b3, y3, o3)) goto cached_fail;
+        }
+        if (rope_apply_table(q, n, m->num_heads, d, c->rope_cos, c->rope_sin) ||
+            rope_apply_table(k, n, kvh, d, c->rope_cos, c->rope_sin))
             goto cached_fail;
-        for (size_t p = 0; p < n; ++p)
-        {
-            const size_t cache_pos = past + p;
-            memcpy(layer_keys + cache_pos * kv, k + p * kv, kv * sizeof(float));
-            memcpy(layer_values + cache_pos * kv, v + p * kv, kv * sizeof(float));
-        }
-        memset(ctx, 0, (size_t)n * h * sizeof(float));
-        for (size_t p = 0; p < n; ++p)
-        {
-            const size_t query_pos = past + p;
-            for (size_t head = 0; head < m->num_heads; ++head)
-            {
-                const size_t kv_head = head / (m->num_heads / kvh);
-                const float *query = q + p * h + head * d;
-                float *head_out = ctx + p * h + head * d;
-                float maximum = -INFINITY;
-                for (size_t j = 0; j <= query_pos; ++j)
-                {
-                    float score = 0.f;
-                    const float *key = layer_keys + j * kv + kv_head * d;
-                    for (size_t z = 0; z < d; ++z)
-                        score += query[z] * key[z];
-                    score /= sqrtf((float)d);
-                    if (m->sliding_window && j + m->sliding_window <= query_pos)
-                        score = -INFINITY;
-                    scores[j] = score;
-                    if (score > maximum)
-                        maximum = score;
-                }
-                double denom = 0.0;
-                for (size_t j = 0; j <= query_pos; ++j)
-                {
-                    scores[j] = isinf(scores[j]) ? 0.f : expf(scores[j] - maximum);
-                    denom += scores[j];
-                }
-                if (!(denom > 0.0))
-                    goto cached_fail;
-                const float inv_denom = (float)(1.0 / denom);
-                for (size_t z = 0; z < d; ++z)
-                {
-                    float value = 0.f;
-                    for (size_t j = 0; j <= query_pos; ++j)
-                        value += scores[j] * layer_values[j * kv + kv_head * d + z];
-                    head_out[z] = value * inv_denom;
-                }
-            }
-        }
-        linear_tensor(ctx, b->wo.weight_tensor, b->wo.bias_tensor, proj, n, h, h);
+        memcpy(layer_keys + past * kv, k, n_kv * sizeof(float));
+        memcpy(layer_values + past * kv, v, n_kv * sizeof(float));
+        if (attention_cached(q, h, layer_keys, layer_values, kv, ctx, h, NULL,
+                             n, past, m->num_heads, kvh, d, m->sliding_window))
+            goto cached_fail;
+        if (linear_tensor(ctx, b->wo.weight_tensor, b->wo.bias_tensor, proj, n, h, h)) goto cached_fail;
         for (size_t z = 0; z < (size_t)n * h; ++z)
             x[z] += proj[z];
-        rmsnorm_tensor(x, b->ffn_norm_tensor, norm, n, h, m->norm_eps);
-        linear_tensor(norm, b->gate.weight_tensor, b->gate.bias_tensor, gate, n, h, inter);
-        linear_tensor(norm, b->up.weight_tensor, b->up.bias_tensor, up, n, h, inter);
+        if (rmsnorm_tensor(x, b->ffn_norm_tensor, norm, n, h, m->norm_eps)) goto cached_fail;
+        {   /* gate and up share the input: one dispatch for both */
+            const Tensor *const w2[2] = {b->gate.weight_tensor, b->up.weight_tensor};
+            const Tensor *const b2[2] = {b->gate.bias_tensor, b->up.bias_tensor};
+            float *const y2[2] = {gate, up};
+            const size_t o2[2] = {inter, inter};
+            if (linear_tensor_multi(norm, n, h, 2, w2, b2, y2, o2)) goto cached_fail;
+        }
         for (size_t z = 0; z < (size_t)n * inter; ++z)
             gate[z] = gated_activation(m, gate[z]) * up[z];
-        linear_tensor(gate, b->down.weight_tensor, b->down.bias_tensor, down, n, inter, h);
+        if (linear_tensor(gate, b->down.weight_tensor, b->down.bias_tensor, down, n, inter, h)) goto cached_fail;
         for (size_t z = 0; z < (size_t)n * h; ++z)
             x[z] += down[z];
     }
-    rmsnorm_tensor(x, m->final_norm_tensor, norm, n, h, m->norm_eps);
-    linear_tensor(norm + (n - 1) * h, m->lm_head_tensor, NULL, logits, 1, h, m->vocab_size);
+    if (hidden_out) {
+        memcpy(hidden_out, x, n_h * sizeof(float));
+    } else {
+        if (rmsnorm_tensor(x, m->final_norm_tensor, norm, n, h, m->norm_eps)) goto cached_fail;
+        if (llama_logits(m, norm + (n - 1) * h, logits)) goto cached_fail;
+    }
     c->length += n;
     return 0;
 

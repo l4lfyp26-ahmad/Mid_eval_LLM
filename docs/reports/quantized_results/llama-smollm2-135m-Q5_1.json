@@ -1,0 +1,91 @@
+{
+ "name": "llama-smollm2-135m-Q5_1",
+ "checkpoint": ".cache/hf/models--HuggingFaceTB--SmolLM2-135M/snapshots/93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
+ "revision": "QuantFactory/SmolLM2-135M-GGUF@d948db3614be",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--QuantFactory--SmolLM2-135M-GGUF/snapshots/d948db3614be18259a175aafd7689a70f1cb4e2f/SmolLM2-135M.Q5_1.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "4.96e-05",
+   "max_abs_logit": "21.1",
+   "tolerance": "0.00311",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q5_1': 210}",
+   "error_vs_original_fp32": "2.53"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "2.29e-05",
+   "tolerance": "0.00353",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=4.91142273e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.9,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q5_1': 210}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the city of Paris. Paris is the largest city in France and the capital of the department of the department of the depar",
+   "reference_text": " the city of Paris. Paris is the largest city in France and the capital of the department of the department of the depar"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " the city of Paris. It is located in the region of Loire valley. It has the same name as the French",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "ty in ",
+   "expected": " the city of Paris. Paris is the largest ci",
+   "streamed": " the city of Paris. Paris is the largest ci",
+   "nonstreamed": " the city of Paris. Paris is the largest ci"
+  }
+ },
+ "started": "2026-12-03 16:47:23",
+ "finished": "2026-12-03 16:47:39"
+}

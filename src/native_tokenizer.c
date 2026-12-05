@@ -159,13 +159,16 @@ NativeTokenizer *native_tokenizer_load(const char *directory)
     if (!tokenizer) { free(config); return NULL; }
     tokenizer->bos_id = UINT32_MAX;
     tokenizer->eos_id = UINT32_MAX;
-    if (requires_sentencepiece && !has_model) goto fail;
+    if (requires_sentencepiece && !has_model && format != 2) goto fail;
 
     if (has_model && !tokenizer_json_is_canonical)
     {
-        tokenizer->kind = NATIVE_TOKENIZER_SENTENCEPIECE;
         tokenizer->sentencepiece = llm_sp_load(model_path);
-        if (!tokenizer->sentencepiece) goto fail;
+        if (tokenizer->sentencepiece)
+            tokenizer->kind = NATIVE_TOKENIZER_SENTENCEPIECE;
+        /* Without SentencePiece, fall back to tokenizer.json like Transformers
+           does; a model with only tokenizer.model fails. */
+        else if (format != 2) goto fail;
     }
     if (tokenizer->kind == NATIVE_TOKENIZER_SENTENCEPIECE)
     {

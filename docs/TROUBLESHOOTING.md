@@ -1,53 +1,70 @@
 # Troubleshooting
 
-## Build and dependencies
+Start with these three commands. They narrow down most problems:
 
-| Symptom | Likely cause | Try |
-|---|---|---|
-| `make` reports compiler or linker errors | C compiler, POSIX headers, libdl, pthread or C11 support missing | Check `cc --version`; use a Linux toolchain and rerun `make clean && make`. |
-| SentencePiece assets are rejected/unavailable | The optional native library was not found when building | Install SentencePiece development files, then `make clean && make`; confirm `pkg-config --exists sentencepiece`. |
-| Qwen NFC tokenizer reports normalization unavailable | Neither ICU was used at build nor runtime utf8proc library is loadable | Install ICU development files and rebuild, or install `libutf8proc.so.3`. |
-| Python converter cannot import modules | The selected Python has no PyTorch/Transformers | Install `requirements.txt` into the interpreter used by `PYTHON=...`; use the same interpreter for converter and reference target. |
+```sh
+build/llm_loader --help
+build/llm_loader --model MODEL --tokenizer DIR --info       # did it pick the right parts?
+build/llm_loader --model MODEL --hardware                   # what did it find about the CPU?
+```
 
-## Model input and conversion
+## Building
 
-| Symptom | Likely cause | Try |
-|---|---|---|
-| `Local model path does not exist` or `missing config.json` | A local HF folder path is wrong or incomplete | Check the folder and ensure it contains `config.json` and weight shards. |
-| `Unsupported architecture` from converter | No registered exporter for that HF `model_type` | Consult model support; use a supported checkpoint or implement/test a converter and adapter. |
-| Converter reports missing tensor, unsupported activation, scaled RoPE, custom head dim, or unsupported sliding window | The checkpoint uses a feature outside current exporter/runtime subset | Do not rename or coerce tensors; choose a compatible config/checkpoint or implement the missing math and reference tests. |
-| Runtime says invalid tensor metadata/model file | Truncated, corrupt, mismatched, or malformed custom binary/table/sidecar | Reconvert from original checkpoint, verify disk space and source files, and inspect with `--info` only after a successful open. |
-| Model file is too large for available RAM | CLI uses a conservative file-size/RAM guard and current engine materializes resident tensors | Free RAM, use a smaller checkpoint or FP16-storage file, or improve memory mapping before loading larger models. |
+| Problem | Fix |
+|---|---|
+| Compiler or linker errors | Check `cc --version`, then run `make clean && make` on Linux. |
+| SentencePiece tokenizers don't work | Install `libsentencepiece-dev`, then `make clean && make`. |
+| Qwen tokenizer says normalization is unavailable | Install ICU (then rebuild) or `libutf8proc`. |
+| Python converter can't import modules | Install `requirements.txt` into the Python you're using, and pass the same one with `PYTHON=...`. |
 
-## Tokenizer and generation
+## Loading a model
 
-| Symptom | Likely cause | Try |
-|---|---|---|
-| `Could not load vocab.json and merges.txt` / tokenizer not selected | Wrong tokenizer path or missing tokenizer assets | Pass `--tokenizer /actual/tokenizer-dir`; use the exact checkpoint tokenizer files. |
-| SentencePiece model cannot open | Missing tokenizer.model or native SentencePiece support | Verify asset path and rebuild with `libsentencepiece-dev`. |
-| Output appears as token IDs | `--ids` diagnostic mode was enabled | Remove `--ids` for normal text input/output. |
-| Generation fails with invalid settings | Temperature, top-p, repetition penalty, or token limit outside accepted range | Use nonnegative temperature, top-p in `(0,1]`, repetition penalty `>=1`, and `1..8192` new tokens. |
-| Prompt or token ID is rejected | Empty/invalid tokenizer result or token ID beyond vocabulary | Check tokenizer/model pairing; for `--ids`, use integer IDs in the model vocabulary. |
-| Model output is poor or repetitive | Checkpoint/config/tokenizer mismatch, unsupported model behavior, or normal model output | Validate tokenization and logits against the reference before tuning sampling. Penalties change sampling behavior and do not repair incorrect logits. |
+| Problem | Fix |
+|---|---|
+| "Unsupported architecture" | The model family is not supported. See [Supported models](MODELS.md). |
+| Converter rejects scaled RoPE, a custom head size or a missing tensor | The model uses a feature the engine doesn't implement. Pick a different checkpoint. |
+| "invalid tensor metadata" or similar | The file is damaged or incomplete. Download or convert it again. |
+| "only N bytes of RAM are available" | The model file is bigger than 80% of free memory. Close other programs, use a smaller quantization, or split the model across machines. |
+| A Hugging Face model name doesn't convert | Run from the project folder and set up `.venv` (see [Getting started](GETTING_STARTED.md)). The first use of a name needs internet access. |
 
-## Backend and plugin issues
+## Tokenizer and output
 
-| Symptom | Likely cause | Try |
-|---|---|---|
-| Requested backend is unsupported | CPU lacks required ISA or backend doesn't support operation/dtype | Run `make profile`; allow automatic fallback or disable a backend with `LLM_DISABLE_BLIS=1` / `LLM_DISABLE_AVX2=1`. |
-| BLIS is not selected | Library unavailable, wrong path, or runtime ISA requirement is unmet | Check bundled library/platform and `LLM_BLIS_LIB`; set only the truthful `LLM_BLIS_MIN_ISA`. |
-| Plugin warning says missing symbol or ABI mismatch | Library does not export `llm_plugin_query_v1`, descriptor version/size is wrong | Rebuild against current `include/llm/plugin.h` and inspect the plugin example/test. |
-| Plugin is rejected for invalid capabilities/duplicate ID | Declaration does not match registered interfaces or conflicts with another component | Validate the capability masks and give each component a unique ID. Initialization rollback prevents partial live registration. |
-| Plugin appears not to unload immediately | An engine still owns a registry lease | Close all engines using the registry; plugin shutdown and library unload are deferred until the final lease releases. |
-| Process crashes after loading a plugin | Plugin native code or lifetime/thread-safety bug | Reproduce without `LLM_PLUGIN_DIR`, use a debug build, and validate callback table/lifetime. Plugins are trusted in-process code. |
+| Problem | Fix |
+|---|---|
+| A GGUF model gives a tokenizer error | Pass `--tokenizer` with the model's Hugging Face tokenizer folder. The tokenizer inside the GGUF is not used. |
+| Output shows numbers instead of text | Remove `--ids`. |
+| Options are rejected | Temperature must be ≥ 0, top-p must be in (0, 1], repetition penalty must be ≥ 1, and tokens must be 1–8192. |
+| Output is nonsense | Check that the tokenizer belongs to the exact same model. Try `--temperature 0`. Sampling settings can't fix a wrong tokenizer. |
 
-## General diagnostic advice
+## Speed and CPU
 
-These are general debugging steps, not claims that each condition is a known defect:
+| Problem | Fix |
+|---|---|
+| Slower than expected | Check the `--hardware` output. BLIS should be loaded and AVX2 found. Run benchmarks on a quiet machine on mains power. |
+| BLIS not loaded | It needs AVX2 and FMA, and `opt/blis/` next to the project. For your own build, set `LLM_BLIS_LIB` and `LLM_BLIS_MIN_ISA`. |
+| Odd tuning results after a hardware change | Run once with `LLM_DISABLE_TUNING_CACHE=1`. |
+| Crash with `SIGBUS` | The model file changed or was cut short while in use. Replace model files by renaming a new file into place, or use `LLM_MMAP=0`. |
 
-1. Run `./llm_loader --help` and `./llm_loader --model PATH --info`.
-2. Try a deterministic prompt with `--temperature 0 --seed 1` and a short token limit.
-3. Run `make test`, then the relevant `reference-test` or checkpoint comparison.
-4. Rebuild with ASan/UBSan and retain the first diagnostic; do not treat a later crash as the root cause.
-5. Disable optional backends one at a time to isolate dispatch problems.
-6. Keep exact model and tokenizer assets paired; do not mix files from different revisions.
+## Running across machines
+
+| Problem | Fix |
+|---|---|
+| "cannot connect to worker" | Check the address and port, that the worker is running, and that it listens on `0.0.0.0` (not the default `127.0.0.1`) for remote machines. |
+| "has a different model file" | Every machine needs exactly the same model file. |
+| Token refused | Use the same `--token` / `--worker-token` (or `LLM_DIST_TOKEN`) on both sides. |
+| GPT-2 refuses `--workers` | GPT-2 can't be split yet. Use a Llama, Mistral or Qwen2 model. |
+
+## Plugins
+
+| Problem | Fix |
+|---|---|
+| "missing symbol" or "ABI mismatch" | Rebuild the plugin against the current `include/llm/plugin.h`. |
+| Plugin rejected for capabilities or a duplicate id | Make the declared parts match what it registers, and give every part a unique id. |
+| Crash after loading a plugin | Run once without `LLM_PLUGIN_DIR` to confirm the plugin is the cause, then debug the plugin. |
+
+## Still stuck?
+
+1. Run `make test`.
+2. Try a short prompt with `--temperature 0` and `--max-new-tokens 5`.
+3. Turn off optional parts one at a time: `LLM_DISABLE_BLIS=1`, `LLM_DISABLE_AVX2=1`, `LLM_MMAP=0`.
+4. Rebuild with sanitizers (see [Testing](TESTING.md)) and read the *first* error.

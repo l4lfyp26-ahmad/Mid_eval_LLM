@@ -1,0 +1,84 @@
+{
+ "name": "distilgpt2",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--distilbert--distilgpt2/snapshots/2290a62682d06624634c1f46a6ad5be0f47f38aa",
+ "revision": "distilbert/distilgpt2@2290a62682d0",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "gpt2",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 26.7,
+   "bytes": 327657936
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "gpt2",
+   "expected_architecture": "gpt2",
+   "tokenizer_backend": "bpe-files",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "50257",
+    "context": "1024",
+    "hidden_size": "768",
+    "layers": "6"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 76,
+   "loaded_tensors": "76",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "4.58e-05",
+   "max_abs_logit": "85.5",
+   "tolerance": "0.00955",
+   "argmax_match": true,
+   "reference": "Transformers FP32"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=3.05175781e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 1.8,
+   "reference": "Transformers FP32"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the capital of the French Republic. The capital of France is the capital of the French Republic. The capital of France ",
+   "reference_text": " the capital of the French Republic. The capital of France is the capital of the French Republic. The capital of France "
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " home to a large number of French artists, both French and American, from the past decades. These ar",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "capita",
+   "expected": " the ",
+   "streamed": " the ",
+   "nonstreamed": " the "
+  }
+ },
+ "started": "2026-12-03 13:09:22",
+ "finished": "2026-12-03 13:10:09"
+}

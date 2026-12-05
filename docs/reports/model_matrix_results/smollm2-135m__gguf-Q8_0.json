@@ -1,0 +1,84 @@
+{
+ "name": "smollm2-135m-Q8_0",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--HuggingFaceTB--SmolLM2-135M/snapshots/93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
+ "revision": "QuantFactory/SmolLM2-135M-GGUF@d948db3614be",
+ "variant": "gguf",
+ "gguf": "/data/llm_loader/.cache/hf/models--QuantFactory--SmolLM2-135M-GGUF/snapshots/d948db3614be18259a175aafd7689a70f1cb4e2f/SmolLM2-135M.Q8_0.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 1.0
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "3.19e-05",
+   "max_abs_logit": "21.4",
+   "tolerance": "0.00314",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 211, 'F32': 61}",
+   "error_vs_original_fp32": "0.475"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=2.14576721e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 10.4,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 211, 'F32': 61}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the capital of the country.\n\nThe capital of France is the capital of the country.\n\nThe capital of",
+   "reference_text": " the capital of the country.\n\nThe capital of France is the capital of the country.\n\nThe capital of"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " the capital of the country, and its name derives from the language it was originally written in. It",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "capita",
+   "expected": " the ",
+   "streamed": " the ",
+   "nonstreamed": " the "
+  }
+ },
+ "started": "2026-12-03 16:00:41",
+ "finished": "2026-12-03 16:02:38"
+}

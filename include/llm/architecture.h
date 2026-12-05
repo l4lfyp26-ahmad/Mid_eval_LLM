@@ -1,6 +1,7 @@
 #ifndef LLM_ARCHITECTURE_API_H
 #define LLM_ARCHITECTURE_API_H
 
+#include <stddef.h>
 #include "config.h"
 #include "backend.h"
 #include "tensor.h"
@@ -13,6 +14,9 @@ enum
     LLM_CAP_INCREMENTAL_CACHE = UINT64_C(1) << 1,
     LLM_CAP_BATCHED_FORWARD = UINT64_C(1) << 2,
     LLM_CAP_LAYER_STAGES = UINT64_C(1) << 3,
+    /* The adapter implements LLM_PartitionOpsV1 and can run parts of a model
+       (llm/distributed.h). */
+    LLM_CAP_PARTITIONED_EXECUTION = UINT64_C(1) << 4,
 
     /* Model forms an adapter can consume. ModelConfig.required_capabilities
        describes the loaded model; the adapter advertises its supported set. */
@@ -45,6 +49,7 @@ typedef struct LLM_ForwardRequest
 } LLM_ForwardRequest;
 
 typedef struct LLM_ArchitectureModel LLM_ArchitectureModel;
+struct LLM_PartitionOpsV1;   /* defined in llm/distributed.h */
 typedef struct LLM_KVCache LLM_KVCache;
 typedef struct LLM_ExecutionBackend LLM_ExecutionBackend;
 
@@ -112,7 +117,15 @@ typedef struct LLM_ArchitectureAdapterV1
     uint64_t capabilities;
     const LLM_KVCacheOpsV1 *kv_cache;
     const LLM_StageOpsV1 *stages;
+    /* Optional. Only valid when struct_size covers it and
+       LLM_CAP_PARTITIONED_EXECUTION is set; read it with
+       llm_adapter_partition_ops. */
+    const struct LLM_PartitionOpsV1 *partition;
 } LLM_ArchitectureAdapterV1;
+
+/* struct_size of an adapter descriptor that predates the partition field. */
+#define LLM_ARCHITECTURE_ADAPTER_V1_BASE_SIZE \
+    (offsetof(LLM_ArchitectureAdapterV1, stages) + sizeof(const LLM_StageOpsV1 *))
 
 typedef struct LLM_AdapterRegistryV1
 {

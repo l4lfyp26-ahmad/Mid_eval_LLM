@@ -1,0 +1,91 @@
+{
+ "name": "qwen2-0.5b-instruct-fp16",
+ "checkpoint": ".cache/hf/models--Qwen--Qwen2-0.5B-Instruct/snapshots/c540970f9e29518b1d8f06ab8b24cba66ad77b6d",
+ "revision": "Qwen/Qwen2-0.5B-Instruct-GGUF@198f08841147",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--Qwen--Qwen2-0.5B-Instruct-GGUF/snapshots/198f08841147e5196a6a69bd0053690fb1fd3857/qwen2-0_5b-instruct-fp16.gguf",
+ "model_type": "qwen2",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "qwen2",
+   "expected_architecture": "qwen2",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "151936",
+    "context": "32768",
+    "hidden_size": "896",
+    "layers": "24"
+   },
+   "mismatches": {},
+   "load_seconds": 0.9
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 290,
+   "loaded_tensors": "290",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "5.22e-05",
+   "max_abs_logit": "16",
+   "tolerance": "0.0026",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'F16': 169, 'F32': 121}",
+   "error_vs_original_fp32": "5.57e-05"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "1.34e-05",
+   "tolerance": "0.00263",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=2.67028809e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 2.7,
+   "reference": "Transformers with gguf-dequantized tensors {'F16': 169, 'F32': 121}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " ______.\nA. Paris\nB. London\nC. New York\nD. Tokyo\n答案:\nA\n\nThe",
+   "reference_text": " ______.\nA. Paris\nB. London\nC. New York\nD. Tokyo\n答案:\nA\n\nThe"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " ______.\nA. Paris\nB. Rome\nC. Lisbon\nD. Barcelona\n答案: A\n\n【单",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": ". Lond",
+   "expected": " ______.\nA. Paris\nB",
+   "streamed": " ______.\nA. Paris\nB",
+   "nonstreamed": " ______.\nA. Paris\nB"
+  }
+ },
+ "started": "2026-12-03 16:51:34",
+ "finished": "2026-12-03 16:52:20"
+}

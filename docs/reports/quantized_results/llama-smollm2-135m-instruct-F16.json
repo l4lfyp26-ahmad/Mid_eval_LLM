@@ -1,0 +1,91 @@
+{
+ "name": "llama-smollm2-135m-instruct-F16",
+ "checkpoint": ".cache/hf/models--HuggingFaceTB--SmolLM2-135M-Instruct/snapshots/12fd25f77366fa6b3b4b768ec3050bf629380bac",
+ "revision": "unsloth/SmolLM2-135M-Instruct-GGUF@9e6855bc4be7",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--unsloth--SmolLM2-135M-Instruct-GGUF/snapshots/9e6855bc4be717fca1ef21360a1db4b29d5c559a/SmolLM2-135M-Instruct-F16.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "3.05e-05",
+   "max_abs_logit": "20.6",
+   "tolerance": "0.00306",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'F16': 211, 'F32': 61}",
+   "error_vs_original_fp32": "3.24e-05"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "4.05e-05",
+   "tolerance": "0.00296",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=1.95503235e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 1.1,
+   "reference": "Transformers with gguf-dequantized tensors {'F16': 211, 'F32': 61}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " Paris. Paris is the largest city in France and the capital of the French department of the Espace de Paris.\n",
+   "reference_text": " Paris. Paris is the largest city in France and the capital of the French department of the Espace de Paris.\n"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " Paris.\n\nParis is a major city and the capital of a large part of the country, with the rest of",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "France",
+   "expected": " Paris. Paris is the largest city in ",
+   "streamed": " Paris. Paris is the largest city in ",
+   "nonstreamed": " Paris. Paris is the largest city in "
+  }
+ },
+ "started": "2026-12-03 16:48:53",
+ "finished": "2026-12-03 16:49:08"
+}

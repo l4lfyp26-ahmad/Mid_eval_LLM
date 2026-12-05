@@ -9,6 +9,18 @@ import torch
 from transformers import GPT2Config, GPT2LMHeadModel
 
 
+
+def _report_failure(exc_type, exc, tb):
+    """Show the engine's stderr when a checked subprocess fails, so an
+    intermittent failure is diagnosable instead of a bare exit status."""
+    import subprocess as _sp
+    if isinstance(exc, _sp.CalledProcessError):
+        sys.stderr.write(f"\n--- failed command: {exc.cmd}\n--- stdout:\n{exc.stdout}\n--- stderr:\n{exc.stderr}\n")
+    sys.__excepthook__(exc_type, exc, tb)
+
+
+sys.excepthook = _report_failure
+
 def flattened(tensor):
     return tensor.detach().float().cpu().reshape(-1)
 
@@ -105,7 +117,7 @@ def main():
         model_dir = os.path.join(work, "model.bin")
         model.save_pretrained(checkpoint, safe_serialization=False)
         subprocess.run(
-            [sys.executable, "convertor.py", checkpoint, model_dir, "--no-tokenizer"],
+            [sys.executable, "tools/convertor.py", checkpoint, model_dir, "--no-tokenizer"],
             check=True,
             stdout=subprocess.DEVNULL,
         )
@@ -125,6 +137,15 @@ def main():
         print(f"GPT-2 reference logits: max_abs_error={worst:.3g} across {len(ids)} prefixes")
         if worst > 2e-4:
             raise SystemExit("GPT-2 C logits exceed the reference tolerance")
+        # The incremental KV-cache path must agree with full-context forward.
+        cache_proc = subprocess.run(
+            [c_runner, model_dir, "--cache-check", *map(str, ids)],
+            capture_output=True, text=True,
+        )
+        if cache_proc.returncode or "greedy_match=yes" not in cache_proc.stdout:
+            raise SystemExit(f"GPT-2 cache-check failed: stdout={cache_proc.stdout!r} "
+                             f"stderr={cache_proc.stderr!r}")
+        print(f"GPT-2 cache parity: {cache_proc.stdout.strip()}")
 
         trace_proc = subprocess.run(
             [c_runner, model_dir, "--trace", "--autotune", *map(str, ids)],
@@ -165,7 +186,7 @@ def main():
         # adapter, and compare its FP32-expanded logits to the HF FP32 model.
         fp16_path = os.path.join(work, "model-fp16-storage.bin")
         subprocess.run(
-            [sys.executable, "convertor.py", checkpoint, fp16_path,
+            [sys.executable, "tools/convertor.py", checkpoint, fp16_path,
              "--no-tokenizer", "--dtype", "fp16"],
             check=True, stdout=subprocess.DEVNULL,
         )

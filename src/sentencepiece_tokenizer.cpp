@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+extern "C" int llm_sp_available(void) { return 1; }
+
 extern "C" void *llm_sp_load(const char *model_path)
 {
     if (!model_path)

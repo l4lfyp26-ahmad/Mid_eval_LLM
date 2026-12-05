@@ -78,8 +78,8 @@ typedef struct LLM_BackendRequirements
 
 typedef struct LLM_MatmulRequest
 {
-    /* left/right descriptors carry storage dtypes; output dtype is the compute
-       result dtype. A backend must reject unsupported combinations. */
+    /* Inputs carry storage dtypes; the output uses the compute dtype. Backends
+       must reject combinations they don't support. */
     LLM_TensorView left;
     LLM_TensorView right;
     LLM_TensorBuffer output;

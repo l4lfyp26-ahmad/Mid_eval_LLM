@@ -13,8 +13,9 @@ void layernorm(
     size_t embed_dim,
     float eps
 );
-void layernorm_tensor(const float *embed, const Tensor *weight, const Tensor *bias,
-                      float *y, size_t rows, size_t dim, float eps);
+/* Returns 0 on success, -1 on invalid input (y untouched). */
+int layernorm_tensor(const float *embed, const Tensor *weight, const Tensor *bias,
+                     float *y, size_t rows, size_t dim, float eps);
 void layernorm_avx2(const float *embed,const float *weight,const float *bias,
                     float *y,size_t seq_len,size_t embed_dim,float eps);
 void layernorm_scalar(const float *embed,const float *weight,const float *bias,

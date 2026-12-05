@@ -8,6 +8,8 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+/* Nonzero when the native SentencePiece library is linked into this build. */
+int llm_sp_available(void);
 void *llm_sp_load(const char *model_path);
 void llm_sp_free(void *processor);
 int llm_sp_encode(void *processor, const char *text,

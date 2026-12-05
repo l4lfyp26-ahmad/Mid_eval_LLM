@@ -1,0 +1,85 @@
+{
+ "name": "qwen2-0.5b",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--Qwen--Qwen2-0.5B/snapshots/91d2aff3f957f99e4c74c962f2f408dcc88a18d8",
+ "revision": "Qwen/Qwen2-0.5B@91d2aff3f957",
+ "variant": "fp16",
+ "gguf": null,
+ "model_type": "qwen2",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 7.7,
+   "bytes": 988094596
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "qwen2",
+   "expected_architecture": "qwen2",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "151936",
+    "context": "131072",
+    "hidden_size": "896",
+    "layers": "24"
+   },
+   "mismatches": {},
+   "load_seconds": 0.4
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 290,
+   "loaded_tensors": "290",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "2.62e-05",
+   "max_abs_logit": "15.6",
+   "tolerance": "0.00256",
+   "argmax_match": true,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute",
+   "error_vs_original_fp32": "2.67e-05"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=5.62667847e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 4.4,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " Paris. It is the largest city in France and the second largest in Europe. It is the capital of the Fifth Republic",
+   "reference_text": " Paris. It is the largest city in France and the second largest in Europe. It is the capital of the Fifth Republic"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " Paris. Paris is the largest city in France, and it has more people than any other city in the world",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "ce and",
+   "expected": " Paris. It is the largest city in Fran",
+   "streamed": " Paris. It is the largest city in Fran",
+   "nonstreamed": " Paris. It is the largest city in Fran"
+  }
+ },
+ "started": "2026-12-03 15:54:23",
+ "finished": "2026-12-03 15:55:23"
+}

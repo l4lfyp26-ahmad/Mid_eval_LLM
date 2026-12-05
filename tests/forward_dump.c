@@ -1,10 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../include/model.h"
 #include "../include/model_loader.h"
+#include "../include/gguf_loader.h"
 #include "../include/backend.h"
 #include "../include/generation.h"
 #include "../include/gpt2.h"
 #include "../include/gpt2_forward.h"
+#include "../include/llama.h"
 #include "../include/kernel/autotune.h"
 
 #include <errno.h>
@@ -159,21 +161,58 @@ int main(int argc, char **argv)
     }
 
     engine_backend_init();
-    ModelFile *file = gpt2_load(argv[1]);
-    if (!file)
-        return 1;
-    TensorStore *store = load_all_tensors(file);
-    if (!store)
+    ModelFile *file = NULL;
+    TensorStore *store = NULL;
+    Model_Header header;
+    if (gguf_probe_file(argv[1]))
     {
-        model_file_destroy(file);
-        return 1;
+        /* GGUF: tensors are dequantized and mapped to engine names. */
+        char error[256];
+        GGUFModel *gguf = gguf_model_load(argv[1], error, sizeof(error));
+        store = gguf ? malloc(sizeof(*store)) : NULL;
+        if (!store)
+        {
+            fprintf(stderr, "GGUF load failed: %s\n", gguf ? "out of memory" : error);
+            gguf_model_free(gguf);
+            return 1;
+        }
+        *store = gguf->store;
+        memset(&gguf->store, 0, sizeof(gguf->store));
+        header = gguf->file.header;
+        gguf_model_free(gguf);
+    }
+    else
+    {
+        file = gpt2_load(argv[1]);
+        if (!file)
+            return 1;
+        store = load_all_tensors(file);
+        if (!store)
+        {
+            model_file_destroy(file);
+            return 1;
+        }
+        header = file->header;
     }
     Model model = {0};
-    if (model_init(&model, store, file->header) != 0)
+    if (model_init(&model, store, header) != 0)
     {
         tensor_store_destroy(store);
         model_file_destroy(file);
         return 1;
+    }
+    /* Apply the activation from the converter's .metadata file (line 4), as the
+       adapter does. */
+    if (model.adapter->type == MODEL_LLAMA_FAMILY && file)
+    {
+        char path[4200], line[64] = {0};
+        snprintf(path, sizeof(path), "%s.metadata", argv[1]);
+        FILE *metadata = fopen(path, "r");
+        for (int i = 0; metadata && i < 4 && fgets(line, sizeof(line), metadata); ++i) {}
+        if (metadata) fclose(metadata);
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "gelu"))
+            llama_set_activation((LlamaModel *)model.instance, LLAMA_ACTIVATION_GELU);
     }
     if (trace && model.adapter->type != MODEL_GPT2)
     {

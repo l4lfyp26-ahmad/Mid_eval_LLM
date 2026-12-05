@@ -1,0 +1,17 @@
+{
+ "name": "tiny-random-gemma2",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--hf-internal-testing--tiny-random-Gemma2ForCausalLM/snapshots/de7c11b6c25d26ddd1bf4324fcf479b61d18e440",
+ "revision": "hf-internal-testing/tiny-random-Gemma2ForCausalLM@de7c11b6c25d",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "gemma2",
+ "checks": {
+  "convert": {
+   "status": "fail",
+   "stage": "architecture",
+   "error": "Unsupported architecture 'gemma2'. Registered converters support: gpt2, llama, mistral, qwen2."
+  }
+ },
+ "started": "2026-12-03 16:00:09",
+ "finished": "2026-12-03 16:00:18"
+}

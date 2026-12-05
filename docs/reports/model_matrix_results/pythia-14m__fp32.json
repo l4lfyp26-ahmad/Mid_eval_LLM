@@ -1,0 +1,17 @@
+{
+ "name": "pythia-14m",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--EleutherAI--pythia-14m/snapshots/cf967c0a9a04383db6f7b1108d86b2962634b4ac",
+ "revision": "EleutherAI/pythia-14m@cf967c0a9a04",
+ "variant": "fp32",
+ "gguf": null,
+ "model_type": "gpt_neox",
+ "checks": {
+  "convert": {
+   "status": "fail",
+   "stage": "architecture",
+   "error": "Unsupported architecture 'gpt_neox'. Registered converters support: gpt2, llama, mistral, qwen2."
+  }
+ },
+ "started": "2026-12-03 16:00:25",
+ "finished": "2026-12-03 16:00:33"
+}

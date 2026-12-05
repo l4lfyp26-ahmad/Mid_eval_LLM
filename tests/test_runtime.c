@@ -306,6 +306,18 @@ int main(void)
         cache_resets != 39 || cache_prefills != 39 || cache_decodes != 1 || cache_destroys != 1)
         return 1;
     mock_free(text);
+    /* A full context drops its oldest half, so an 8-token window re-prefills
+       only after every four new tokens (dropping one token at a time would
+       need 34 prefills for the same 40 tokens). */
+    config.context_length = 8;
+    cache_resets = cache_prefills = cache_decodes = cache_destroys = 0;
+    if (generate(&session, prompt, &options, &text, &length) != LLM_STATUS_OK ||
+        length != options.max_new_tokens || cache_prefills != 10 || cache_decodes != 30) {
+        fprintf(stderr, "context shift: prefills=%zu decodes=%zu\n", cache_prefills, cache_decodes);
+        return 1;
+    }
+    mock_free(text);
+    config.context_length = 3;
     size_t destroys_before = cache_destroys;
     fail_cache_create = 1;
     if (generate(&session, prompt, &options, &text, &length) != LLM_STATUS_BACKEND_ERROR ||

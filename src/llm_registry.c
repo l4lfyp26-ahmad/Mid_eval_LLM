@@ -1,4 +1,5 @@
 #define _GNU_SOURCE
+#include "../include/llm/distributed.h"
 #include "llm/registry.h"
 #include "llm_registry_internal.h"
 #include <stdlib.h>
@@ -45,18 +46,21 @@ static int view_eq(LLM_StringView a, LLM_StringView b) { return a.length==b.leng
 static char *view_dup(LLM_StringView v) { char *p; if (!view_ok(v)) return NULL; p=(char *)malloc(v.length+1); if(p){memcpy(p,v.data,v.length);p[v.length]=0;} return p; }
 static LLM_Status grow(void **p,size_t *cap,size_t count,size_t sz) { size_t n; void *q; if(count<*cap)return LLM_STATUS_OK; n=*cap?*cap*2:4; if(n<count+1)n=count+1; if(n>SIZE_MAX/sz)return LLM_STATUS_OUT_OF_MEMORY; q=realloc(*p,n*sz); if(!q)return LLM_STATUS_OUT_OF_MEMORY; *p=q;*cap=n;return LLM_STATUS_OK; }
 static int header_ok(uint32_t v,uint32_t size,size_t need) { return v==LLM_API_VERSION && size>=need; }
-static uint64_t adapter_capability_mask(void){return ((UINT64_C(1)<<4)-1)|(((UINT64_C(1)<<15)-1)<<16);}
+static uint64_t adapter_capability_mask(void){return ((UINT64_C(1)<<5)-1)|(((UINT64_C(1)<<15)-1)<<16);}
 
 static LLM_Status reg_adapter(void *c,const LLM_ArchitectureAdapterV1 *a) {
  LLM_RegistrySet*s=c; size_t i; LLM_Status st; AdapterEntry *e;
  if(!s||!a)return LLM_STATUS_INVALID_ARGUMENT;
  if(s->frozen||s->destroy_requested)return LLM_STATUS_REGISTRY_FROZEN;
- if(!header_ok(a->abi_version,a->struct_size,sizeof(*a))||!view_ok(a->adapter_id)||!a->identify||!a->parse_config||!a->validate_config||!a->validate_tensors||!a->create||!a->destroy||!a->forward||!a->backend_requirements||(a->capabilities&~adapter_capability_mask()))return LLM_STATUS_INVALID_ARGUMENT;
+ /* Descriptors built before the optional partition field register with the base size. */
+ if(!header_ok(a->abi_version,a->struct_size,LLM_ARCHITECTURE_ADAPTER_V1_BASE_SIZE)||!view_ok(a->adapter_id)||!a->identify||!a->parse_config||!a->validate_config||!a->validate_tensors||!a->create||!a->destroy||!a->forward||!a->backend_requirements||(a->capabilities&~adapter_capability_mask()))return LLM_STATUS_INVALID_ARGUMENT;
  if((a->capabilities&LLM_CAP_INCREMENTAL_CACHE)&&(!a->kv_cache||!header_ok(a->kv_cache->abi_version,a->kv_cache->struct_size,sizeof(*a->kv_cache))||!a->kv_cache->create||!a->kv_cache->destroy||!a->kv_cache->reset||!a->kv_cache->prefill||!a->kv_cache->decode))return LLM_STATUS_INVALID_ARGUMENT;
  if((a->capabilities&LLM_CAP_LAYER_STAGES)&&(!a->stages||!header_ok(a->stages->abi_version,a->stages->struct_size,sizeof(*a->stages))||!a->stages->stage_count||!a->stages->stage_info||!a->stages->forward_stage))return LLM_STATUS_INVALID_ARGUMENT;
+ {const LLM_PartitionOpsV1*p=llm_adapter_partition_ops(a);
+  if((a->capabilities&LLM_CAP_PARTITIONED_EXECUTION)&&(!p||!header_ok(p->abi_version,p->struct_size,sizeof(*p))||!p->describe||!p->layer_cost||!p->create_shard||!p->destroy_shard||!p->cache_create||!p->cache_destroy||!p->cache_reset||!p->cache_length||!p->forward))return LLM_STATUS_INVALID_ARGUMENT;}
  for(i=0;i<s->adapter_count;i++)if(view_eq(a->adapter_id,s->adapters[i].v.adapter_id))return LLM_STATUS_DUPLICATE;
  st=grow((void**)&s->adapters,&s->adapter_capacity,s->adapter_count,sizeof(*s->adapters));if(st)return st;
- e=&s->adapters[s->adapter_count]; e->v=*a; e->id=view_dup(a->adapter_id);if(!e->id)return LLM_STATUS_OUT_OF_MEMORY;e->v.adapter_id.data=e->id;s->adapter_count++;return LLM_STATUS_OK;
+ e=&s->adapters[s->adapter_count]; memset(&e->v,0,sizeof(e->v)); memcpy(&e->v,a,a->struct_size<sizeof(e->v)?a->struct_size:sizeof(e->v)); e->v.struct_size=sizeof(e->v); e->id=view_dup(a->adapter_id);if(!e->id)return LLM_STATUS_OUT_OF_MEMORY;e->v.adapter_id.data=e->id;s->adapter_count++;return LLM_STATUS_OK;
 }
 static LLM_Status find_adapter(void*c,LLM_StringView id,const LLM_ArchitectureAdapterV1 **out){LLM_RegistrySet*s=c;size_t i;if(!s||!out||!view_ok(id))return LLM_STATUS_INVALID_ARGUMENT;*out=NULL;for(i=0;i<s->adapter_count;i++)if(view_eq(id,s->adapters[i].v.adapter_id)){*out=&s->adapters[i].v;return LLM_STATUS_OK;}return LLM_STATUS_NOT_FOUND;}
 static LLM_Status select_adapter(void*c,const LLM_MetadataView*m,const LLM_ArchitectureAdapterV1 **out,LLM_ModelConfig *cfg,LLM_Error *er){LLM_RegistrySet*s=c;size_t i;uint32_t best=0,score;LLM_ModelConfig chosen;const LLM_ArchitectureAdapterV1 *ba=NULL;LLM_Status st;int tied=0;if(!s||!m||!out||!cfg)return LLM_STATUS_INVALID_ARGUMENT;*out=NULL;memset(cfg,0,sizeof(*cfg));memset(&chosen,0,sizeof(chosen));

@@ -1,0 +1,85 @@
+{
+ "name": "gpt2",
+ "checkpoint": "/data/llm_loader/.cache/hf/models--openai-community--gpt2/snapshots/607a30d783dfa663caf39e06633721c8d4cfcd7e",
+ "revision": "openai-community/gpt2@607a30d783df",
+ "variant": "fp16",
+ "gguf": null,
+ "model_type": "gpt2",
+ "checks": {
+  "convert": {
+   "status": "pass",
+   "seconds": 5.3,
+   "bytes": 248894476
+  },
+  "info": {
+   "status": "pass",
+   "format": "custom-fp32",
+   "architecture": "gpt2",
+   "expected_architecture": "gpt2",
+   "tokenizer_backend": "bpe-files",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "50257",
+    "context": "1024",
+    "hidden_size": "768",
+    "layers": "12"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 148,
+   "loaded_tensors": "148",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "0.000107",
+   "max_abs_logit": "130",
+   "tolerance": "0.014",
+   "argmax_match": true,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute",
+   "error_vs_original_fp32": "0.0401"
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=0.000106811523 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 3.2,
+   "reference": "Transformers with FP16-rounded weights, FP32 compute"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the capital of the French Republic, and the capital of the French Republic is the capital of the French Republic.\n\n",
+   "reference_text": " the capital of the French Republic, and the capital of the French Republic is the capital of the French Republic.\n\n"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " now the home of the world's second-biggest oil reserves and of the world's third-largest gas reserv",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "nd the",
+   "expected": " the capital of the French Republic, a",
+   "streamed": " the capital of the French Republic, a",
+   "nonstreamed": " the capital of the French Republic, a"
+  }
+ },
+ "started": "2026-12-03 13:08:26",
+ "finished": "2026-12-03 13:09:10"
+}

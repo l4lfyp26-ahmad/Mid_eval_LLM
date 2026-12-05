@@ -82,6 +82,27 @@ int sampler_next(Sampler *sampler, const float *logits,
         sampler->seen[id] = sampler->stamp;
     }
 
+    if (config->temperature == 0.f)
+    {
+        /* Greedy: a single argmax pass instead of sorting the vocabulary.
+           Ties resolve to the lowest ID, matching the sorted order below. */
+        uint32_t best_id = 0;
+        float best = -INFINITY;
+        for (uint32_t id = 0; id < sampler->vocab_size; ++id)
+        {
+            float value = logits[id];
+            if (sampler->seen[id] == sampler->stamp && config->repetition_penalty > 1.f)
+                value = value < 0.f ? value * config->repetition_penalty : value / config->repetition_penalty;
+            if (isfinite(value) && value > best)
+            {
+                best = value;
+                best_id = id;
+            }
+        }
+        *token_id = best_id;
+        return 0;
+    }
+
     for (uint32_t id = 0; id < sampler->vocab_size; ++id)
     {
         float value = logits[id];
@@ -92,12 +113,6 @@ int sampler_next(Sampler *sampler, const float *logits,
         sampler->candidates[id] = (SamplerCandidate){isfinite(value) ? value : -INFINITY, id};
     }
     qsort(sampler->candidates, sampler->vocab_size, sizeof(*sampler->candidates), candidate_descending);
-
-    if (config->temperature == 0.f)
-    {
-        *token_id = sampler->candidates[0].id;
-        return 0;
-    }
 
     size_t count = sampler->vocab_size;
     if (config->top_k && config->top_k < count)

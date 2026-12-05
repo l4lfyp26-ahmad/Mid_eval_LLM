@@ -25,6 +25,7 @@
 #include <pthread.h>
 #if defined(__linux__)
 #include <sched.h>
+#include <sys/utsname.h>
 #include <sys/stat.h>
 #endif
 #if defined(__linux__) && (defined(__aarch64__) || defined(__arm__))
@@ -65,22 +66,30 @@ static BlisSgemmFn blis_sgemm;
 static pthread_once_t backend_once = PTHREAD_ONCE_INIT;
 static pthread_once_t topology_once = PTHREAD_ONCE_INIT;
 static EngineCpuTopology cached_cpu_topology;
-/* Shared CPU worker budget: per-call BLIS runtimes avoid changing global BLAS
-   state, while this small scheduler prevents concurrent sessions from each
-   consuming the entire affinity mask at once. */
+/* Shared CPU worker budget, so concurrent sessions don't each take every
+   CPU at once. */
 static pthread_mutex_t worker_budget_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t worker_budget_changed = PTHREAD_COND_INITIALIZER;
 static uint32_t worker_budget_in_use;
 static EngineCpuFeatures cpu_features;
 static _Thread_local EngineExecutionContext *bound_context;
 static _Thread_local EngineExecutionContext default_context = {
-    ENGINE_GEMM_AUTO, 1, 0, 0, 1, 1, 16, 0, 1, 1, 1
+    .gemm_implementation = ENGINE_GEMM_AUTO, .requested_blis_threads = 1,
+    .layernorm_use_avx2 = 1, .rmsnorm_use_avx2 = 1, .attention_avx2_seq_limit = 16,
+    .gemm_decode_threads = 1, .gemm_prefill_threads = 1, .gemm_long_prefill_threads = 1,
+    .quant_gemm_min_rows = 16
 };
 
 void engine_execution_context_init(EngineExecutionContext *context)
 {
     if (!context) return;
-    *context = (EngineExecutionContext){ENGINE_GEMM_AUTO, 1, 0, 0, 1, 1, 16, 0, 1, 1, 1};
+    /* Quantized defaults until kernel_autotune_quant() runs. */
+    *context = (EngineExecutionContext){
+        .gemm_implementation = ENGINE_GEMM_AUTO, .requested_blis_threads = 1,
+        .layernorm_use_avx2 = 1, .rmsnorm_use_avx2 = 1, .attention_avx2_seq_limit = 16,
+        .gemm_decode_threads = 1, .gemm_prefill_threads = 1, .gemm_long_prefill_threads = 1,
+        .quant_gemm_min_rows = 16
+    };
 }
 
 EngineExecutionContext *engine_execution_context_current(void)
@@ -103,6 +112,23 @@ void engine_execution_context_restore(EngineExecutionScope *scope)
     scope->previous = NULL;
 }
 
+/* XCR0 bits 1 and 2: the OS saves SSE and AVX state. AVX is only safe when
+   both are set. */
+static int os_avx_state_enabled(void)
+{
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+    unsigned eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+    if (!(ecx & (1u << 27))) return 0; /* OSXSAVE: XGETBV unavailable */
+    unsigned lo, hi;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    (void)hi;
+    return (lo & 6u) == 6u;
+#else
+    return 0;
+#endif
+}
+
 void engine_get_cpu_features(EngineCpuFeatures *features)
 {
     if (!features)
@@ -117,6 +143,9 @@ void engine_get_cpu_features(EngineCpuFeatures *features)
     features->avx512f = __builtin_cpu_supports("avx512f") != 0;
     features->fma = __builtin_cpu_supports("fma") != 0;
     features->f16c = __builtin_cpu_supports("f16c") != 0;
+    /* Never report AVX features the OS cannot save. */
+    if (!os_avx_state_enabled())
+        features->avx = features->avx2 = features->fma = features->f16c = features->avx512f = 0;
 #endif
 #if defined(__linux__) && defined(HWCAP_ASIMD)
     features->neon = (getauxval(AT_HWCAP) & HWCAP_ASIMD) != 0;
@@ -157,6 +186,83 @@ static int cpu_is_online(unsigned cpu)
     return ok && online != 0;
 #else
     (void)cpu;
+    return 0;
+#endif
+}
+
+/* Reads one cgroup CPU limit file pair; returns millicpus or 0 (unlimited). */
+static uint32_t read_cgroup_quota(const char *v2_path, const char *v1_quota, const char *v1_period)
+{
+    unsigned long long quota = 0, period = 0;
+    char text[64];
+    FILE *f = v2_path ? fopen(v2_path, "r") : NULL;
+    if (f) {
+        int ok = fscanf(f, "%63s %llu", text, &period) == 2;
+        fclose(f);
+        if (!ok || !strcmp(text, "max") || !period) return 0;
+        quota = strtoull(text, NULL, 10);
+    } else {
+        long long q = -1;
+        if (!v1_quota || !(f = fopen(v1_quota, "r"))) return 0;
+        int ok = fscanf(f, "%lld", &q) == 1;
+        fclose(f);
+        if (!ok || q <= 0 || !(f = fopen(v1_period, "r"))) return 0;
+        ok = fscanf(f, "%llu", &period) == 1;
+        fclose(f);
+        if (!ok || !period) return 0;
+        quota = (unsigned long long)q;
+    }
+    unsigned long long millis = quota * 1000ull / period;
+    return millis > UINT32_MAX ? UINT32_MAX : (uint32_t)(millis ? millis : 1);
+}
+
+/* Tightest cgroup CPU quota from our cgroup up to the root (v1 or v2).
+   0 means unlimited. */
+static uint32_t cgroup_cpu_limit_millis(void)
+{
+#if defined(__linux__)
+    FILE *f = fopen("/proc/self/cgroup", "r");
+    if (!f) return 0;
+    char line[1024], v2[1024] = "", v1[1024] = "";
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0;
+        char *controllers = strchr(line, ':'), *path = controllers ? strchr(controllers + 1, ':') : NULL;
+        if (!path) continue;
+        *path++ = 0;
+        if (!strncmp(line, "0", 1) && controllers[1] == 0) snprintf(v2, sizeof(v2), "%s", path);
+        else if (strstr(controllers + 1, "cpu") && !strstr(controllers + 1, "cpuset"))
+            snprintf(v1, sizeof(v1), "%s", path);
+    }
+    fclose(f);
+    uint32_t best = 0;
+    char dir[1100], a[1200], b[1200];
+    for (int pass = 0; pass < 2; ++pass) {
+        const char *rel = pass == 0 ? v2 : v1;
+        if (!*rel) continue;
+        snprintf(dir, sizeof(dir), "%s", rel);
+        for (;;) {
+            uint32_t m;
+            if (pass == 0) {
+                snprintf(a, sizeof(a), "/sys/fs/cgroup%s/cpu.max", dir);
+                m = read_cgroup_quota(a, NULL, NULL);
+            } else {
+                snprintf(a, sizeof(a), "/sys/fs/cgroup/cpu,cpuacct%s/cpu.cfs_quota_us", dir);
+                snprintf(b, sizeof(b), "/sys/fs/cgroup/cpu,cpuacct%s/cpu.cfs_period_us", dir);
+                m = read_cgroup_quota(NULL, a, b);
+                if (!m) {
+                    snprintf(a, sizeof(a), "/sys/fs/cgroup/cpu%s/cpu.cfs_quota_us", dir);
+                    snprintf(b, sizeof(b), "/sys/fs/cgroup/cpu%s/cpu.cfs_period_us", dir);
+                    m = read_cgroup_quota(NULL, a, b);
+                }
+            }
+            if (m && (!best || m < best)) best = m;
+            char *slash = strrchr(dir, '/');
+            if (!slash || slash == dir) { if (!strcmp(dir, "/") || !*dir) break; dir[0] = '/'; dir[1] = 0; continue; }
+            *slash = 0;
+        }
+    }
+    return best;
+#else
     return 0;
 #endif
 }
@@ -221,6 +327,19 @@ static void detect_cpu_topology(void)
     if (!topology->logical_allowed) topology->logical_allowed = topology->logical_online;
     if (!topology->physical_online) topology->physical_online = topology->logical_online;
     if (!topology->physical_allowed) topology->physical_allowed = topology->logical_allowed;
+    /* A cgroup quota limits CPU time even when every CPU is in the affinity
+       mask. Round up to whole threads. */
+    topology->cgroup_cpu_millis = cgroup_cpu_limit_millis();
+    uint32_t effective = topology->logical_allowed;
+    if (topology->cgroup_cpu_millis) {
+        uint32_t quota_threads = (topology->cgroup_cpu_millis + 999) / 1000;
+        if (quota_threads < 1) quota_threads = 1;
+        if (quota_threads < effective) effective = quota_threads;
+    }
+    topology->effective_logical = effective;
+    topology->effective_physical = topology->physical_allowed < effective ?
+        topology->physical_allowed : effective;
+    if (!topology->effective_physical) topology->effective_physical = 1;
 }
 
 void engine_get_cpu_topology(EngineCpuTopology *topology)
@@ -293,6 +412,8 @@ static int load_blis(const char *path, const char *minimum_isa,
 
 static int bundled_blis_path(char *path, size_t size)
 {
+    /* Look next to the binary first, then one level up (binaries live in build/). */
+    static const char *const places[] = {"/opt/blis/lib/haswell/libblis.so", "/../opt/blis/lib/haswell/libblis.so"};
     char executable[4096];
     ssize_t length = readlink("/proc/self/exe", executable, sizeof(executable) - 1);
     if (length > 0)
@@ -301,13 +422,19 @@ static int bundled_blis_path(char *path, size_t size)
         char *slash = strrchr(executable, '/');
         if (slash)
             *slash = '\0';
-        return snprintf(path, size, "%s/opt/blis/lib/haswell/libblis.so", executable) < (int)size;
+        for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); ++i)
+            if (snprintf(path, size, "%s%s", executable, places[i]) < (int)size && access(path, R_OK) == 0)
+                return 1;
     }
     return snprintf(path, size, "opt/blis/lib/haswell/libblis.so") < (int)size;
 }
 
 static void engine_backend_initialize_once(void)
 {
+    /* Idle OpenMP workers busy-wait by default, which made GEMMs 50-150x
+       slower next to the quantized pool. Ask them to sleep instead, unless
+       the user set a policy. This must run before libgomp loads. */
+    setenv("OMP_WAIT_POLICY", "PASSIVE", 0);
     engine_get_cpu_features(&cpu_features);
 
     const char *disable_blis = getenv("LLM_DISABLE_BLIS");
@@ -325,8 +452,7 @@ static void engine_backend_initialize_once(void)
     }
     else if (!blis_disabled)
     {
-        /* The bundled BLIS was compiled for Haswell. Never dlopen it unless
-           the runtime CPU advertises both AVX2 and FMA. */
+        /* The bundled BLIS targets Haswell: only load it with AVX2 and FMA. */
         if (cpu_features.avx2 && cpu_features.fma)
         {
             char path[4096];
@@ -455,8 +581,8 @@ static int blis_gemm_ex_run(int trans_a, int trans_b, dim_t m, dim_t n, dim_t k,
     bli_obj_set_conjtrans((trans_t)trans_a, &oa);
     bli_obj_set_conjtrans((trans_t)trans_b, &ob);
     blis_gemm_ex(&oalpha, &oa, &ob, &obeta, &oc, NULL, &runtime);
-    /* These objects only describe caller-owned buffers. Do not call
-       bli_obj_free(): that routine may free a buffer attached by the caller. */
+    /* These objects describe caller-owned buffers, so never call
+       bli_obj_free() on them. */
     return 1;
 }
 #endif
@@ -466,8 +592,8 @@ static dim_t clamp_thread_count(dim_t threads)
     EngineCpuTopology topology;
     engine_get_cpu_topology(&topology);
     if (threads < 1) return 1;
-    if ((uint64_t)threads > topology.logical_allowed)
-        return (dim_t)topology.logical_allowed;
+    if ((uint64_t)threads > topology.effective_logical)
+        return (dim_t)topology.effective_logical;
     return threads;
 }
 
@@ -475,7 +601,8 @@ static dim_t reserve_blas_workers(dim_t requested)
 {
     EngineCpuTopology topology;
     engine_get_cpu_topology(&topology);
-    uint32_t budget = topology.logical_allowed ? topology.logical_allowed : 1;
+    /* Shared by concurrent sessions: affinity and cgroup quota both apply. */
+    uint32_t budget = topology.effective_logical ? topology.effective_logical : 1;
     if (requested < 1) requested = 1;
     if ((uint64_t)requested > budget) requested = (dim_t)budget;
     pthread_mutex_lock(&worker_budget_mutex);
@@ -551,6 +678,12 @@ void engine_sgemm(int trans_a, int trans_b, dim_t m, dim_t n, dim_t k,
     EngineExecutionContext *context = engine_execution_context_current();
     dim_t threads = m <= 1 ? context->gemm_decode_threads :
         m <= 4 ? context->gemm_prefill_threads : context->gemm_long_prefill_threads;
+    /* Thread count also follows the GEMM's total work, not only its rows. */
+    if (threads > 1 && context->gemm_min_work_per_thread && m > 0 && n > 0 && k > 0) {
+        uint64_t cap = (uint64_t)m * (uint64_t)n * (uint64_t)k / context->gemm_min_work_per_thread;
+        if (cap < 1) cap = 1;
+        if ((uint64_t)threads > cap) threads = (dim_t)cap;
+    }
     engine_sgemm_with_threads(trans_a, trans_b, m, n, k, alpha, a, rsa, csa,
                               b, rsb, csb, beta, c, rsc, csc, threads);
 }
@@ -579,4 +712,122 @@ void engine_sgemm_portable(int trans_a, int trans_b, dim_t m, dim_t n, dim_t k,
             float *cell = c + i * rsc + j * csc;
             *cell = (*alpha) * (float)sum + (*beta) * *cell;
         }
+}
+
+static pthread_once_t hardware_once = PTHREAD_ONCE_INIT;
+static EngineHardwareInfo cached_hardware;
+
+static uint64_t parse_size_text(const char *text)
+{
+    char *end = NULL;
+    unsigned long long v = strtoull(text, &end, 10);
+    if (end && (*end == 'K' || *end == 'k')) v *= 1024ull;
+    else if (end && (*end == 'M' || *end == 'm')) v *= 1024ull * 1024ull;
+    else if (end && (*end == 'G' || *end == 'g')) v *= 1024ull * 1024ull * 1024ull;
+    return v;
+}
+
+static int read_text(const char *path, char *out, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    int ok = fgets(out, (int)cap, f) != NULL;
+    fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+
+static uint32_t count_cpu_list(const char *list)
+{
+    uint32_t n = 0;
+    const char *p = list;
+    while (*p) {
+        char *end;
+        long a = strtol(p, &end, 10), b = a;
+        if (end == p) break;
+        if (*end == '-') b = strtol(end + 1, &end, 10);
+        if (b >= a) n += (uint32_t)(b - a + 1);
+        p = *end == ',' ? end + 1 : end;
+        if (!*end) break;
+    }
+    return n;
+}
+
+static void detect_hardware(void)
+{
+    EngineHardwareInfo *h = &cached_hardware;
+    memset(h, 0, sizeof(*h));
+    struct utsname u;
+    if (uname(&u) == 0) snprintf(h->architecture, sizeof(h->architecture), "%.31s", u.machine);
+    char line[512];
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    if (f) {
+        while (fgets(line, sizeof(line), f))
+            if (!strncmp(line, "model name", 10) || !strncmp(line, "Hardware", 8)) {
+                char *colon = strchr(line, ':');
+                if (colon) {
+                    while (*++colon == ' ') ;
+                    colon[strcspn(colon, "\n")] = 0;
+                    snprintf(h->model_name, sizeof(h->model_name), "%s", colon);
+                }
+                break;
+            }
+        fclose(f);
+    }
+    for (int i = 0; i < 16 && h->cache_count < 8; ++i) {
+        char path[160], text[128];
+        EngineCacheLevel *c = &h->caches[h->cache_count];
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/level", i);
+        if (!read_text(path, text, sizeof(text))) break;
+        c->level = (uint32_t)strtoul(text, NULL, 10);
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/type", i);
+        if (read_text(path, text, sizeof(text))) snprintf(c->type, sizeof(c->type), "%.15s", text);
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/size", i);
+        if (read_text(path, text, sizeof(text))) c->size_bytes = parse_size_text(text);
+        snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu0/cache/index%d/shared_cpu_list", i);
+        if (read_text(path, text, sizeof(text))) c->shared_cpus = count_cpu_list(text);
+        h->cache_count++;
+    }
+    if ((f = fopen("/proc/meminfo", "r"))) {
+        unsigned long long kb;
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "MemTotal: %llu", &kb) == 1) h->memory_total_bytes = kb * 1024ull;
+            else if (sscanf(line, "MemAvailable: %llu", &kb) == 1) h->memory_available_bytes = kb * 1024ull;
+        }
+        fclose(f);
+    }
+    /* cgroup v2 memory.max for this process's cgroup (v1: memory.limit_in_bytes). */
+    if ((f = fopen("/proc/self/cgroup", "r"))) {
+        while (fgets(line, sizeof(line), f)) {
+            line[strcspn(line, "\n")] = 0;
+            char path[1200], text[64];
+            if (!strncmp(line, "0::", 3)) {
+                snprintf(path, sizeof(path), "/sys/fs/cgroup%s/memory.max", line + 3);
+                if (read_text(path, text, sizeof(text)) && strcmp(text, "max"))
+                    h->cgroup_memory_limit_bytes = strtoull(text, NULL, 10);
+            } else if (strstr(line, ":memory:")) {
+                snprintf(path, sizeof(path), "/sys/fs/cgroup/memory%s/memory.limit_in_bytes", strstr(line, ":memory:") + 8);
+                if (read_text(path, text, sizeof(text))) {
+                    unsigned long long v = strtoull(text, NULL, 10);
+                    if (v && v < (1ull << 60)) h->cgroup_memory_limit_bytes = v;
+                }
+            }
+        }
+        fclose(f);
+    }
+    h->os_avx_state_enabled = os_avx_state_enabled();
+}
+
+void engine_get_hardware_info(EngineHardwareInfo *info)
+{
+    if (!info) return;
+    (void)pthread_once(&hardware_once, detect_hardware);
+    *info = cached_hardware;
+}
+
+uint32_t engine_effective_threads(void)
+{
+    EngineCpuTopology t;
+    engine_get_cpu_topology(&t);
+    return t.effective_logical ? t.effective_logical : 1;
 }

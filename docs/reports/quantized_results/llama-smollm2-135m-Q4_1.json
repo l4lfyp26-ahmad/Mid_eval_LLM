@@ -1,0 +1,91 @@
+{
+ "name": "llama-smollm2-135m-Q4_1",
+ "checkpoint": ".cache/hf/models--HuggingFaceTB--SmolLM2-135M/snapshots/93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
+ "revision": "QuantFactory/SmolLM2-135M-GGUF@d948db3614be",
+ "variant": "gguf",
+ "gguf": ".cache/hf/models--QuantFactory--SmolLM2-135M-GGUF/snapshots/d948db3614be18259a175aafd7689a70f1cb4e2f/SmolLM2-135M.Q4_1.gguf",
+ "model_type": "llama",
+ "checks": {
+  "convert": {
+   "status": "skip",
+   "reason": "GGUF file is used directly"
+  },
+  "info": {
+   "status": "pass",
+   "format": "gguf",
+   "architecture": "llama",
+   "expected_architecture": "llama",
+   "tokenizer_backend": "json-bpe",
+   "backend": "blis-gemm",
+   "dims": {
+    "vocabulary": "49152",
+    "context": "8192",
+    "hidden_size": "576",
+    "layers": "30"
+   },
+   "mismatches": {},
+   "load_seconds": 0.1
+  },
+  "tensors": {
+   "status": "pass",
+   "file_tensors": 272,
+   "loaded_tensors": "272",
+   "note": "adapter validated every tensor name and shape during load"
+  },
+  "tokenizer": {
+   "status": "pass",
+   "encode_cases": 10,
+   "mismatches": []
+  },
+  "logits": {
+   "status": "pass",
+   "max_abs_error": "4.48e-05",
+   "max_abs_logit": "19.3",
+   "tolerance": "0.00293",
+   "argmax_match": true,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q4_1': 210}",
+   "error_vs_original_fp32": "5.4"
+  },
+  "logits_long": {
+   "status": "pass",
+   "prompt_tokens": 40,
+   "max_abs_error": "2.57e-05",
+   "tolerance": "0.00322",
+   "argmax_match": true
+  },
+  "kv_cache": {
+   "status": "pass",
+   "result": "CACHE_CHECK max_abs_error=5.34057617e-05 greedy_match=yes"
+  },
+  "greedy": {
+   "status": "pass",
+   "tokens": 24,
+   "reference_tokens": 24,
+   "seconds": 0.9,
+   "reference": "Transformers with gguf-dequantized tensors {'Q8_0': 1, 'F32': 61, 'Q4_1': 210}"
+  },
+  "stream": {
+   "status": "pass",
+   "streamed_equals_nonstreamed": true,
+   "text_equals_reference": true,
+   "text": " the city of Paris. It is the largest city in France, and the capital of the country. It is the largest",
+   "reference_text": " the city of Paris. It is the largest city in France, and the capital of the country. It is the largest"
+  },
+  "sampling": {
+   "status": "pass",
+   "reproducible": true,
+   "seed_changes_output": true,
+   "sample": " the city of Paris.\n\nAs a state, France has more than 75 million inhabitants. France is the",
+   "note": "engine RNG differs from PyTorch; sampled tokens are not compared to a reference"
+  },
+  "stop": {
+   "status": "pass",
+   "stop": "st cit",
+   "expected": " the city of Paris. It is the large",
+   "streamed": " the city of Paris. It is the large",
+   "nonstreamed": " the city of Paris. It is the large"
+  }
+ },
+ "started": "2026-12-03 16:48:19",
+ "finished": "2026-12-03 16:48:33"
+}

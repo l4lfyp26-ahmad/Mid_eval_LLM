@@ -28,6 +28,11 @@ enum
     LLM_GENERATION_STREAM_STOP_TOKENS = UINT32_C(1) << 1
 };
 
+/* Streaming: the callback runs once per token with the text that became
+   final. The piece may be empty while a character or a possible stop string
+   is incomplete. A last call with LLM_STREAM_FLUSH_TOKEN may deliver
+   held-back text. */
+#define LLM_STREAM_FLUSH_TOKEN UINT32_MAX
 typedef LLM_Status (*LLM_TokenStreamCallback)(void *context, uint32_t token_id,
                                              LLM_StringView decoded_piece);
 
